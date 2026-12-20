@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "custodes": {
+      "command": "uvx",
+      "args": ["--from", "custodes==0.1.0", "custodes", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,82 @@
+# Example: audit specifications on every push and pull request and show the findings
+# as GitHub Code Scanning annotations (SARIF 2.1.0).  Here it audits this repository's
+# demo specs (`examples/withdraw.py` and its SMT-LIB2 translation `examples/withdraw.smt2`):
+# both pass the gate, and each carries one REDUNDANT_CLAUSE warning, so the upload
+# shows real inline annotations.
+#
+# The audit runs fully offline: no API key and no optional `[llm]` package is needed.
+# The audit step may fail (exit code 1: the CI gate failed; 2: nothing could be
+# loaded or an internal error), so it continues on error, the SARIF report is uploaded
+# anyway, and the last step fails the job with Custodes' exit code.
+#
+# This workflow spells the steps out, so it installs Custodes from this checkout
+# (`uv sync --no-dev`).  In your own repository it is simpler to use the reusable action
+# in this repository's action.yml, which installs Custodes and runs the same three steps:
+#
+#     - uses: saliAlavi/custodes@v0.1.0
+#       with:
+#         paths: src/specs
+#
+# Or copy this workflow, install Custodes with `pip install custodes` (or
+# `uv tool install custodes`) in place of `uv sync --no-dev`, drop the `uv run` prefix,
+# and replace the two example files with the files or directories that hold your specs.
+# An audit that finds no spec'd function passes but prints "warning: no spec'd function
+# found" in the step's log.  Uploading the SARIF report needs GitHub code scanning to be
+# available for the repository; without it, drop the upload step and keep the last one.
+#
+# Every action is pinned to a commit SHA, with its release in a comment; Dependabot
+# (.github/dependabot.yml) proposes updates.
+name: Custodes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+  # In a private repository the upload also needs `actions: read`.
+
+jobs:
+  custodes:
+    name: Audit specifications
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+
+      - name: Install Custodes
+        run: uv sync --no-dev
+
+      - name: Audit the specifications
+        id: custodes
+        continue-on-error: true
+        run: |
+          status=0
+          uv run custodes audit examples/withdraw.py examples/withdraw.smt2 \
+            --format sarif --output custodes.sarif || status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Upload the SARIF report to Code Scanning
+        if: always() && hashFiles('custodes.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: custodes.sarif
+          category: custodes
+
+      - name: Fail the job if the audit failed
+        if: steps.custodes.outcome == 'failure'
+        env:
+          EXIT_CODE: ${{ steps.custodes.outputs.exit_code }}
+        run: |
+          echo "::error::Custodes exited with code ${EXIT_CODE:-unknown} (1: the CI gate failed, 2: nothing could be loaded or an internal error); see the audit step's log and the Code Scanning alerts."
+          exit "${EXIT_CODE:-1}"

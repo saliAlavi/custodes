@@ -1,0 +1,144 @@
+[project]
+name = "custodes"
+dynamic = ["version", "readme"]
+description = "The verifier for the verifier: finds vacuous, weak and inconsistent specifications with Z3, mutation testing and equivalence checking."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
+maintainers = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
+keywords = [
+    "formal-verification",
+    "formal-methods",
+    "specifications",
+    "design-by-contract",
+    "smt",
+    "z3",
+    "mutation-testing",
+    "equivalence-checking",
+    "sarif",
+    "mcp",
+    "rlvr",
+    "llm",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+dependencies = [
+    "z3-solver>=4.13.0",
+    "pydantic>=2.8.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+    "mcp>=1.26.0",
+]
+
+[project.optional-dependencies]
+llm = ["anthropic>=2.20.0", "openai>=3.66.0"]
+
+[project.scripts]
+custodes = "custodes.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/saliAlavi/custodes"
+Documentation = "https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md"
+Repository = "https://github.com/saliAlavi/custodes"
+Issues = "https://github.com/saliAlavi/custodes/issues"
+Changelog = "https://github.com/saliAlavi/custodes/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.100.0",
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "coverage>=7.10",
+    "mypy>=1.10",
+    "ruff>=0.5",
+    "jsonschema>=4.22",
+    "pyyaml>=6.0",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=24.1"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/custodes/__init__.py"
+
+# The version is read from the source, so uv must rebuild the editable install when that
+# file changes; by default it watches only pyproject.toml.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/custodes/__init__.py" }]
+
+# PyPI renders the README without the repository around it, so its relative links
+# (docs/MANUAL.md, examples/withdraw.py, ...) are made absolute in the package metadata
+# only; on GitHub and in a checkout they stay relative.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|mailto:|#)([^)\s]+)\)'
+replacement = '](https://github.com/saliAlavi/custodes/blob/main/\1)'
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/custodes"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["slow: end-to-end tests that run the full benchmark or many subprocesses"]
+
+[tool.coverage.run]
+source = ["custodes"]
+branch = true
+# Engines spawn sandbox worker subprocesses; record their coverage too (coverage >= 7.10
+# measures Python subprocesses with `patch = ["subprocess"]`; pytest-cov 7 no longer does).
+parallel = true
+concurrency = ["thread", "multiprocessing"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError", "\\.\\.\\."]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["z3", "z3.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "C4", "PIE", "PT", "RET", "N", "S102", "S307"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "N802"]

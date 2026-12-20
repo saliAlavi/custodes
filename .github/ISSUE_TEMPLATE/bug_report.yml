@@ -1,0 +1,47 @@
+name: Bug report
+description: Custodes crashed, gave a wrong verdict, or behaves differently from its documentation.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for the report. A wrong verdict (for example a vacuous spec that passes, or an
+        `UNKNOWN` counted as a pass) is the most serious kind of bug, so please say so in the
+        title. Security problems go to the private channel in SECURITY.md, not here.
+  - type: textarea
+    id: input
+    attributes:
+      label: The smallest input that shows the problem
+      description: The spec file (Python or SMT-LIB2) and the exact command or API call.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The output, or the relevant part of it, and the exit code (`echo $?`).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Custodes version
+      description: The output of `custodes --version`.
+      placeholder: custodes 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and operating system
+      placeholder: Python 3.12.8 on Ubuntu 24.04
+    validations:
+      required: true

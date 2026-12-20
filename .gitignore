@@ -1,0 +1,51 @@
+# Python bytecode and build output
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+*.whl
+
+# Virtual environments and tool caches
+.venv/
+.venv-*/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.tox/
+.nox/
+
+# Coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Custodes reports written by `custodes audit --format sarif --output ...`
+*.sarif
+!tests/fixtures/*.sarif
+
+# Local Claude Code state: personal skills, settings, settings.local.json and personal
+# project notes. The shared Claude Code plugin lives in plugins/ and .claude-plugin/.
+.claude/
+CLAUDE.local.md
+
+# Cluster job logs (Slurm), which name accounts and paths
+logs/
+slurm-*.out
+slurm-*.err
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

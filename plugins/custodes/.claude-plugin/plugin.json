@@ -1,0 +1,27 @@
+{
+  "name": "custodes",
+  "version": "0.1.0",
+  "description": "Audit formal specifications with Custodes: finds vacuous, tautological and weak @requires/@ensures contracts, diffs two specs for intent drift, and verifies implementations, all with Z3 and mutation testing, offline.",
+  "author": {
+    "name": "Ali Alavi",
+    "email": "sa.alavi.b@gmail.com",
+    "url": "https://github.com/saliAlavi"
+  },
+  "homepage": "https://github.com/saliAlavi/custodes",
+  "repository": "https://github.com/saliAlavi/custodes",
+  "license": "Apache-2.0",
+  "keywords": [
+    "formal-verification",
+    "specifications",
+    "design-by-contract",
+    "z3",
+    "mutation-testing",
+    "mcp"
+  ],
+  "network": {
+    "hosts": [
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  }
+}

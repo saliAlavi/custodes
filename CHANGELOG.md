@@ -1,0 +1,204 @@
+# Changelog
+
+All notable changes to Custodes are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - Unreleased
+
+The first version: `pip install custodes`. It was developed under the working name SpecAudit
+and renamed before its first release (ADR 0018). The distribution, the import package and the
+command are all `custodes`. The environment variables are `CUSTODES_RUNTIME_CHECK` and the
+like, and the base exception is `custodes.errors.CustodesError`.
+
+### Added
+
+- **Contracts.** `@requires`, `@ensures`, `@invariant` and `@spec_meta(nondeterministic=...,
+  domain_bounds=...)` decorators, and the equivalent `requires:` / `ensures:` / `invariant:`
+  docstring lines.
+  - The decorators are zero-overhead metadata.
+  - With `CUSTODES_RUNTIME_CHECK=1`, every call is checked and a failed clause raises
+    `ContractViolation`. Its message shows an integer too long to print as
+    `<int with about N digits>`, on every Python version.
+  - Contracts are read statically with `ast`; reading a spec never executes the module.
+  - Module-level functions are audited. The decorators are recognised when imported from
+    `custodes` (also renamed, or as `import custodes as cu` with `@cu.ensures`), through a
+    module-level alias (`pre = requires`) or decorator variable
+    (`positive = ensures("result > 0")`), and with the `try: from custodes import ...` /
+    `except ImportError:` fallback idiom.
+  - A contract that is not audited is a CRITICAL `UNSUPPORTED_SPEC` load error that names the
+    function (`Account.withdraw`, `outer.<locals>.bump`), so the gate fails instead of skipping
+    it: contracts on methods, on nested functions, on functions defined inside a module-level
+    `if`, `try`, `with`, `for` or `while` block, and contracts applied without `@`. So are a
+    contracted function that is defined twice or declared `global` in any function, and a
+    decorator name that may not be Custodes' when it is used (bound twice, or inside a block).
+  - Docstring clauses follow Python's docstring indentation rules (a tab moves to the next
+    multiple of 8 columns), and a `#` comment ends at the end of its own line.
+- **Clause language**, parsed with `ast` only (no `eval`/`exec`):
+  - arithmetic, including Python floor division and modulo, and `**` with a literal exponent
+    0..16;
+  - comparison chains, `in` / `not in`, `and` / `or` / `not`;
+  - `implies`, `iff`, `xor`, conditional expressions and indexing (negative indices included);
+  - `abs`, `min`, `max`, `len`, `int`, `float`, `bool`;
+  - bounded `forall` / `exists`, which can nest.
+
+  The types are `int`, `float` (analysed as Z3 reals), `bool`, `str` and `list[T]`. A clause that
+  would raise counts as false. `float(e)` is a real conversion also for a `float`-declared value,
+  which may hold a Python `int` that `float()` rounds or rejects. Module-level literal constants
+  are inlined unless the module may write them (`globals()`, `setattr`, `global`). A string with
+  a lone surrogate (U+D800..U+DFFF), as a literal or a constant, is an `UNSUPPORTED_SPEC` error.
+- **SMT-LIB2 specs** (`.smt2`, `.smt`) in Custodes' block and naming convention. A file can hold
+  several functions. The adapter supports domain bounds, macro-expanded `define-fun` helpers
+  (their `Int` and `Real` arguments are converted as Z3 converts them), `:named` terms (read as
+  abbreviations) and `push`/`pop` scopes (`push N` included). Each clause must mean what Z3's own
+  parser reads, or the block is rejected.
+- **Engine 1 (vacuity):** six checks, with witnesses replayed in Python.
+  - CRITICAL: vacuous precondition, unsatisfiable spec, tautological postcondition (the hard
+    gate).
+  - WARNING: redundant clauses, under-specified output, and partial clauses that can raise.
+- **Engine 2 (mutation):** deterministic single-point mutants in six operator families:
+  arithmetic, relational, constant, branch, boolean and return.
+  - Symbolic mode proves mutants killed or equivalent with Z3, or finds a survivor with a
+    witness (also for `str` comparisons with `""`).
+  - Dynamic mode runs the mutants on sampled valid inputs in a sandbox.
+  - Reports the mutation kill score (MKS) and its lower bound with unknown mutants counted, and
+    a `WEAK_SPEC` warning that shows up to five surviving mutants with diffs and witnesses.
+- **Engine 3 (equivalence):** pairwise spec equivalence with distinguishing witnesses,
+  implication checks, clustering of candidate specs, and disambiguation questions.
+- **Engine 4 (implementation):** a symbolic proof (`VERIFIED_PROVEN`) or a counterexample for
+  loop-free functions; otherwise checking on sampled valid inputs (`VERIFIED_BOUNDED`).
+  - Every proof is cross-checked by running the implementation in the sandbox on up to 50
+    sampled valid inputs (`cross_check_samples` in JSON, a `cross-checked:` line in the
+    terminal). A sample that breaks the contract makes the verdict `VIOLATED` (dynamic), with a
+    `PROOF_CONTRADICTED` WARNING that names the cause (the float abstraction, a character above
+    U+2FFFF, a timeout, or a model that does not match the code). When no sample can run, the
+    proof stands with a `PROOF_UNCHECKED` INFO. Python is the reference semantics.
+  - Two list parameters of the same type may be the same object (`f(a, a)`), and the symbolic
+    model covers that; such a counterexample is marked and not replayed.
+  - The `OverflowError` of converting a large `int` to `float` (magnitude 2**1024 - 2**970 or
+    more) is modelled.
+  - A module whose code can change at run time what a name refers to (`builtins.abs = ...`,
+    `globals()`, `setattr`, `sys.modules`, dunder attribute stores) is detected statically, and
+    its functions are checked on samples instead of being translated.
+- **Bounded-quantifier retry:** a quantified query that Z3 cannot decide is retried with an exact
+  bounded expansion. Every witness found this way is genuine. `UNKNOWN` is never reported as a
+  pass.
+- **Abstraction notices:** `FLOAT_ABSTRACTION` and `STRING_ABSTRACTION` INFO findings say when a
+  verdict rests on real arithmetic or on Z3's string alphabet.
+- **Findings:** 19 kinds in three severities (CRITICAL, WARNING, INFO).
+- **CLI** `custodes` with `audit`, `diff`, `disambiguate`, `bench` and `mcp`.
+  - Output as terminal text, JSON (the report plus `passed` and `failure_reasons`) or SARIF
+    2.1.0. `audit --output` picks the format from the file suffix.
+  - A CI gate with `failure_reasons`: CRITICAL findings, undecided hard-gate checks, unverified
+    implementations, and an MKS (or its lower bound) below `--min-mks`.
+  - Exit codes: 0 passed, 1 the gate failed, 2 a usage, load, LLM-unavailable or internal error.
+  - `audit` reports a path that does not exist or cannot be read (no permission, a name that is
+    too long) as a CRITICAL `UNSUPPORTED_SPEC` finding and still audits the other paths (exit 1);
+    when nothing could be loaded it exits 2.
+  - Output into a pipe whose reader has gone (`| head -1`) exits 2 with an `error:` line, never
+    1, and also exits 2 when stderr goes into the same pipe (`2>&1 | head -1`); without a stdout
+    (`>&-`) nothing is written in any format; the terminal report is written whole to a C/POSIX
+    locale stdout that escapes surrogates.
+  - The summary line counts the files read (`0 functions audited in 0 files` for a missing
+    path). Scores are printed with as many digits as the comparison with `--min-mks` needs
+    (`0.846`, not `0.85`, below 0.85). Messages use the singular and plural forms correctly.
+  - When the implementation is `VIOLATED`, the terminal report, the `WEAK_SPEC` finding and the
+    MCP `next_steps` say that a surviving mutant may be the correct behaviour.
+  - All CLI output (reports, JSON, the `--version` line, summaries, errors and warnings) is
+    written through `custodes.reporting.terminal`.
+- **SARIF 2.1.0 export** for GitHub code scanning. It has one rule per finding kind (load errors
+  use the `UNSUPPORTED_SPEC` rule, their finding kind), locations relative to the working
+  directory, and stable partial fingerprints. It is validated against the official schema in the
+  tests.
+- **GitHub Action** (`action.yml`, `uses: saliAlavi/custodes@v0.1.0`). It installs Custodes,
+  audits the given paths, uploads the SARIF report to code scanning, and fails the step when the
+  gate fails. Its inputs are `paths`, `args`, `sarif-file`, `upload-sarif`, `category`,
+  `python-version` and `version`; its outputs are `exit-code` and `sarif-file`. It leaves the
+  caller's `PATH` as it was.
+- **GitHub workflow example** (`.github/workflows/custodes-example.yml`). It audits the examples
+  offline and uploads the SARIF report to code scanning.
+- **Examples:** `examples/withdraw.py` (passes), `examples/weak_withdraw.py` (fails with
+  `WEAK_SPEC`) and `examples/withdraw.smt2` (the same contract in SMT-LIB2).
+- **Claude Code plugin** (`plugins/custodes`, marketplace `.claude-plugin/marketplace.json`):
+  `/plugin marketplace add saliAlavi/custodes`, then `/plugin install custodes@custodes`. It
+  starts the MCP server with `uvx --from custodes==0.1.0 custodes mcp` and adds the
+  `audit-specs` skill.
+- **MCP stdio server** (`custodes mcp`) for coding agents such as Claude Code. Its four tools
+  are `audit_python_spec`, `diff_python_specs`, `verify_python_impl` and `score_spec_rlvr`, each
+  with an output schema.
+  - Arguments are validated strictly and taken as sent (`fn_name` `"null"` is a name; `min_mks`
+    must be a JSON number), and errors name the argument (`source_code:4: ...`).
+  - A cancelled call (`notifications/cancelled`) or a client disconnect stops the call's work:
+    its sandbox worker is killed, its Z3 query interrupted (also when the cancellation arrives
+    just before Z3 starts searching) and the concrete checks of its sampled outputs stopped, so
+    the next call is not blocked. Calls waiting for their turn wait in the event loop, so even
+    many queued calls leave the transport free to read pings and cancellations. A failed call's
+    Z3 terms are freed before the next call may build its own.
+  - Over stdio, a request whose JSON the SDK's parser rejects (a lone surrogate escape, an integer
+    of more than 4300 digits), or whose id is neither a string nor an integer, gets a JSON-RPC
+    error response instead of no answer.
+  - `next_steps` describe a witness whose values Z3 could not read as such, and a reference that
+    raised or timed out as such (`Witness.not_returned`), not as a returned value.
+- **RLVR reward** (`custodes.bench.reward.compute_rlvr_reward`), deterministic and hardened
+  against reward hacking. A candidate scores 0.85 or more only if its preconditions and
+  postconditions are proved equivalent to the gold spec's.
+- **Benchmark** `starter_25`: 25 tasks in 5 domains, with gold specs and 75 planted traps.
+  `custodes bench --evaluate-traps` is an offline self-test of the reward and the engines.
+  With `--jobs N` (N > 1) each task runs in a fresh interpreter.
+  - The table has one row per task and, under it, one line per trap (caught or missed, kind,
+    reward, trap id).
+  - A custom `.jsonl` suite is split into records at line feeds only. An invalid record is an
+    `error:` with the file and line (`error: bad_json.jsonl:2: invalid JSON: the record is nested
+    too deeply to read`), exit 2. Task and trap ids must be single lines of printable text. A
+    record nested more than 64 levels deep gets that error on every Python version.
+- **Optional LLM support** (the `[llm]` extra: `anthropic>=2.20.0`, `openai>=3.66.0`; install it
+  with `pip install 'custodes[llm]'`, or in a checkout with `uv sync --extra llm`; the error
+  without it says the same) for
+  `custodes disambiguate` and `custodes bench --model`. The default model is `claude-opus-5-5`;
+  `gpt*`, `o1`, `o3` and `o4` models use OpenAI. Every other feature works offline without API
+  keys.
+- **Python API** (`custodes.api`): `audit_paths`, `audit_source`, `diff_sources`, `diff_paths`,
+  `verify_source`, `score_sources` and `disambiguate`, configured through `AuditConfig`.
+  `cluster_specs(specs)` uses the default configuration when none is given. Work running inside
+  a `custodes.cancellation.cancellation_scope` stops (`OperationCancelled`) when its token is
+  cancelled, including Custodes' own concrete evaluation of clauses; a cancelled operation
+  never returns a report.
+- **Determinism:** seeded Z3, a fresh Z3 context per query, resource-bounded witness
+  minimisation, and an input sampler whose random source is seeded from `random_seed` alone, so
+  the draws do not depend on the other modules loaded in the process, and which writes no files.
+  SMT-LIB files are parsed in a private Z3 context, so loading a `.smt2` file does not change the
+  inputs or witnesses of anything audited after it in the same process, such as a directory audit
+  or an MCP session (ADR 0019). Repeated runs give identical reports apart from timings. The
+  random source draws integers of every bit size up to the range's (and the limits of
+  fixed-width integer types) and floats of every binary exponent down to the subnormals, so bugs
+  at 32-bit magnitudes or on underflow are reached in wide domains.
+- **Sandbox worker:** it imports each module with `importlib` (`spec_from_file_location`,
+  `exec_module`) as `__custodes_target__`, registered in `sys.modules` while its functions run.
+  - A module inside a package is imported as `python -m pkg.mod` would import it (relative
+    imports work), with its own directory also on `sys.path` and as the working directory.
+  - The module runs the text Custodes decoded (an encoding declaration is rewritten to UTF-8).
+  - User code gets real `sys.stdin`, `sys.stdout` and `sys.stderr` streams on `/dev/null`.
+  - The worker's protocol and time limits do not use names user code can monkeypatch, and it
+    restores its own recursion limit while it reports. Builtins rebound by one job are still
+    seen by later jobs of the same worker.
+- **Sandbox limits** (`AuditConfig`): `exec_timeout_s` and `exec_total_timeout_s` must be
+  finite, above 0 and at most 31,536,000 s (`MAX_EXEC_TIMEOUT_S`); `exec_memory_mb` must be 64
+  to 2**43 - 1. A configuration that bypassed validation makes the sandbox refuse to start, with
+  the reason in the report.
+- **Type information:** the package ships a `py.typed` marker (PEP 561), so type checkers use
+  Custodes' annotations when you call its Python API.
+- **Packaging:** the package is published on PyPI as `custodes` under the Apache License 2.0,
+  with the version declared once (`custodes.__version__`). The repository also has a citation
+  file (`CITATION.cff`), a security policy, contribution guidelines, a code of conduct, CI on
+  Python 3.11 to 3.15, and a release workflow that publishes to PyPI with trusted publishing.
+- **Requirements:**
+  - Python 3.11 or newer.
+  - Core dependencies: `z3-solver`, `pydantic`, `typer`, `rich` and `mcp>=1.26.0`.
+  - The optional `[llm]` extra: `anthropic>=2.20.0` and `openai>=3.66.0`.
+  - Hypothesis is used only by the test suite.
+
+### Security
+
+- Implementations and mutants run in a resource-limited worker process, with time, memory and
+  CPU limits. This sandbox is **not** a security boundary: it has no filesystem or network
+  isolation. Do not audit untrusted code, and do not send untrusted code to the MCP tools.

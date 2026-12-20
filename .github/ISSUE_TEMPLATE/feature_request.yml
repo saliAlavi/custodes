@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a new check, clause construct, output format or integration.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What do you want to check or do that Custodes cannot do today? An example spec helps.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+      description: How it could work, and what the output would look like.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you have considered

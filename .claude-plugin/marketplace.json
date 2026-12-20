@@ -1,0 +1,19 @@
+{
+  "name": "custodes",
+  "owner": {
+    "name": "Ali Alavi",
+    "email": "sa.alavi.b@gmail.com"
+  },
+  "metadata": {
+    "description": "Custodes, the verifier for the verifier: Z3-backed checks that specifications are not vacuous, weak or drifting from intent."
+  },
+  "plugins": [
+    {
+      "name": "custodes",
+      "source": "./plugins/custodes",
+      "description": "Audit @requires/@ensures contracts with the Custodes MCP server: vacuity, mutation kill score, equivalence and implementation checks.",
+      "category": "development",
+      "tags": ["formal-verification", "specifications", "z3", "testing"]
+    }
+  ]
+}

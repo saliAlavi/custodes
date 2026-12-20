@@ -1,0 +1,153 @@
+# Continuous integration: lint and type checks, the full test suite on every supported
+# Python version, a build of the distribution with a smoke test of the installed wheel,
+# and a run of the reusable action (action.yml) on this repository's examples.
+#
+# Every action is pinned to a commit SHA, with its release in a comment; Dependabot
+# (.github/dependabot.yml) proposes updates.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+
+      - name: Install the project and the dev tools
+        run: uv sync --locked --all-extras
+
+      - name: ruff check
+        run: uv run ruff check src tests
+
+      - name: ruff format
+        run: uv run ruff format --check src tests
+
+      - name: mypy --strict
+        run: uv run mypy src/custodes
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the project and the dev tools
+        run: uv sync --locked --all-extras
+
+      # The release gate (SPECS.md section 9): every test passes with at least 85% coverage.
+      # Coverage is measured once, on the oldest supported version.
+      - name: Run the test suite with coverage
+        if: matrix.python-version == '3.11'
+        run: uv run pytest -q --cov=custodes --cov-report=term --cov-fail-under=85
+
+      - name: Run the test suite
+        if: matrix.python-version != '3.11'
+        run: uv run pytest -q
+
+  build:
+    name: Build and smoke-test the distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build the sdist and the wheel
+        run: uv build
+
+      - name: Check the package metadata and README for PyPI
+        run: uvx twine check --strict dist/*
+
+      - name: Install the wheel into a clean environment
+        run: |
+          uv venv --python 3.11 "$RUNNER_TEMP/smoke"
+          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" dist/*.whl
+
+      - name: Smoke-test the installed command
+        run: |
+          custodes="$RUNNER_TEMP/smoke/bin/custodes"
+          "$custodes" --version
+          "$custodes" audit examples/withdraw.py examples/withdraw.smt2
+          status=0
+          "$custodes" audit examples/weak_withdraw.py || status=$?
+          test "$status" -eq 1 || { echo "::error::weak_withdraw.py must fail the gate (exit 1), got $status"; exit 1; }
+          "$custodes" bench
+
+      - name: Upload the distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  action:
+    name: Reusable action on the examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit specs that pass the gate
+        uses: ./
+        with:
+          paths: examples/withdraw.py examples/withdraw.smt2
+          upload-sarif: "false"
+
+      - name: Audit a weak spec, which must fail the gate
+        id: weak
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: examples/weak_withdraw.py
+          sarif-file: weak.sarif
+          upload-sarif: "false"
+
+      - name: Check that the weak spec failed with a WEAK_SPEC result
+        env:
+          OUTCOME: ${{ steps.weak.outcome }}
+        run: |
+          test "$OUTCOME" = failure || { echo "::error::expected the weak audit to fail, got $OUTCOME"; exit 1; }
+          grep -q '"ruleId": "WEAK_SPEC"' weak.sarif

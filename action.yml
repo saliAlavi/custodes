@@ -1,0 +1,132 @@
+name: Custodes spec audit
+description: >-
+  Audit specifications (Python @requires/@ensures contracts and SMT-LIB2 specs) with Custodes
+  and report the findings as GitHub code scanning alerts. Fails the step when the CI gate fails.
+author: Ali Alavi
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  paths:
+    description: >-
+      Files or directories to audit, separated by spaces or newlines. Directories are searched
+      recursively for .py, .smt2 and .smt files. Paths are relative to the working directory.
+    required: true
+  args:
+    description: >-
+      Extra options for `custodes audit`, separated by spaces, for example
+      `--min-mks 0.9 --timeout-ms 10000`.
+    required: false
+    default: ""
+  sarif-file:
+    description: Where to write the SARIF 2.1.0 report.
+    required: false
+    default: custodes.sarif
+  upload-sarif:
+    description: >-
+      "true" uploads the report to GitHub code scanning (the job needs
+      `security-events: write`, and in a private repository also `actions: read` and
+      `contents: read`); "false" only writes it.
+    required: false
+    default: "true"
+  category:
+    description: >-
+      The code scanning category of the upload. An upload replaces the alerts of the
+      previous upload with the same category, and one job can upload each category only
+      once, so give each use of the action in a workflow (each job, matrix leg or step that
+      audits other paths) its own category.
+    required: false
+    default: custodes
+  python-version:
+    description: The Python version Custodes runs on (3.11 or later).
+    required: false
+    default: "3.12"
+  version:
+    description: >-
+      The Custodes version to install from PyPI, for example `0.1.0`. Empty (the default)
+      installs Custodes from this action's own source, so it matches the ref you pinned.
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: >-
+      The exit code of `custodes audit`: 0 the gate passed, 1 the gate failed, 2 nothing could
+      be loaded or an internal error.
+    value: ${{ steps.audit.outputs.exit_code }}
+  sarif-file:
+    description: The path of the SARIF report.
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    # Leaves the caller's PATH and problem matchers as they were; uv is called through
+    # this step's `uv-path` output instead.
+    - name: Install uv
+      id: uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      env:
+        UV_NO_MODIFY_PATH: "1"
+      with:
+        enable-cache: false
+        add-problem-matchers: false
+
+    - name: Install Custodes
+      id: install
+      shell: bash
+      env:
+        SETUP_UV_PATH: ${{ steps.uv.outputs.uv-path }}
+        ACTION_PATH: ${{ github.action_path }}
+        CUSTODES_VERSION: ${{ inputs.version }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: |
+        if [ -n "$CUSTODES_VERSION" ]; then
+          requirement="custodes==$CUSTODES_VERSION"
+        else
+          requirement="$ACTION_PATH"
+        fi
+        "$SETUP_UV_PATH" tool install --force --python "$PYTHON_VERSION" "$requirement"
+        echo "executable=$("$SETUP_UV_PATH" tool dir --bin)/custodes" >> "$GITHUB_OUTPUT"
+
+    - name: Audit the specifications
+      id: audit
+      shell: bash
+      env:
+        CUSTODES: ${{ steps.install.outputs.executable }}
+        AUDIT_PATHS: ${{ inputs.paths }}
+        AUDIT_ARGS: ${{ inputs.args }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
+      run: |
+        read -r -d '' -a paths <<< "$AUDIT_PATHS" || true
+        read -r -d '' -a extra <<< "$AUDIT_ARGS" || true
+        if [ "${#paths[@]}" -eq 0 ]; then
+          echo "::error::the 'paths' input names no file or directory"
+          exit 2
+        fi
+        status=0
+        "$CUSTODES" audit "${paths[@]}" "${extra[@]}" --format sarif --output "$SARIF_FILE" || status=$?
+        echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+        if [ -f "$SARIF_FILE" ]; then
+          echo "sarif_written=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "sarif_written=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload the SARIF report to code scanning
+      if: inputs.upload-sarif == 'true' && steps.audit.outputs.sarif_written == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: ${{ inputs.category }}
+
+    - name: Fail if the audit failed
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.audit.outputs.exit_code }}
+      run: |
+        if [ "$EXIT_CODE" != "0" ]; then
+          echo "::error::Custodes exited with code $EXIT_CODE (1: the CI gate failed, 2: nothing could be loaded or an internal error); see the audit step's log and the SARIF report."
+          exit "${EXIT_CODE:-2}"
+        fi
