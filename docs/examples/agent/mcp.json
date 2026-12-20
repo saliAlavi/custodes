@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "custodes": {
+      "command": "custodes",
+      "args": ["mcp"]
+    }
+  }
+}

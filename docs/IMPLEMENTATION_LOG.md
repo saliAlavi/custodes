@@ -50,6 +50,7 @@
 | F-040 | Same behaviour on Python 3.11 to 3.15 (huge-int display in violation messages, suite record nesting limit) | done | contracts.py, bench/runner.py | tests/test_{contracts,bench_and_reward,z3_encoder}.py | 2026-12-20 |
 | F-041 | SMT-LIB parsing stays out of Z3's main context (loaded `.smt2` files no longer change later samples and witnesses) | done | adapters/smtlib_adapter.py | tests/test_{smtlib_adapter,sampling}.py | 2026-12-20 |
 | F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | done | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
+| F-043 | User manual rewritten as a guide with runnable examples, including a chapter on AI coding agents; full reference split out | done | docs/MANUAL.md, docs/REFERENCE.md, docs/examples/, tests/manual_examples.py | tests/test_manual.py | 2026-12-20 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1019,3 +1020,49 @@
     Section 2(c) bears on both: it forbids knowingly providing the Work to an Excluded Party, and
     leaves independent users free to use tools of their choice for their own non-Anthropic
     purposes. Neither was changed (ADR 0020 §6).
+
+### F-043 User manual: a guide with runnable examples, and a chapter on AI coding agents  (status: done)
+- What: the owner found the manual "very hard to understand", with no clear use cases, and asked
+  for a guide that motivates each feature with clear examples and explains how to use Custodes
+  with agents and AI coders such as Claude Code. `docs/MANUAL.md` is now a 12-chapter guide in
+  which each feature starts from a situation and a small example. Chapter 6 covers agents: why
+  an agent's contracts need checking, the Claude Code setup (package, project instructions,
+  plugin), the agent's audit loop, what to ask and how to check the result, a hook that audits
+  every edited file, other agents, reviewing an agent's pull request, and catching an agent that
+  changes the contract instead of the code. The old manual's full content moved, renumbered, to
+  `docs/REFERENCE.md`.
+- Where:
+  - `docs/MANUAL.md` (the guide), `docs/REFERENCE.md` (the reference).
+  - `docs/examples/`: every file the manual shows, including the Claude Code hook
+    (`agent/hook/audit_contracts.py`, `settings.json`) and the `CLAUDE.md` rules
+    (`agent/project_instructions.md`).
+  - `tests/manual_examples.py`: the checker that runs the manual's commands. A command may end
+    with `< FILE` to read `FILE` on standard input; other commands get an empty one.
+  - Links updated in README, CONTRIBUTING, the plugin README, the skill and its `findings.md`;
+    the skill now sends Claude to the command line for project files that import other modules.
+- How to use: read `docs/MANUAL.md`; check it with `uv run python tests/manual_examples.py
+  docs/MANUAL.md`.
+- Tests: `tests/test_manual.py`: meta tests of the checker (true and wrong outputs, exit codes,
+  `not-run` reasons, refused shell syntax, standard input, file and excerpt blocks, misplaced
+  directives, wildcards, masked timings), the slow test that runs every example of the manual
+  (74 commands, 54 file blocks, 0 failures, about 2 minutes), and the link test over the user
+  documents. The new standard-input test failed before the checker change. Full suite on
+  Python 3.11 (with coverage, 93.82%) to 3.15: 3056 passed on each, the manual run included.
+- Checks: ruff and ruff format clean on `src` and `tests`; mypy strict clean on
+  `tests/manual_examples.py`; `claude plugin validate --strict` passed for the plugin and the
+  marketplace; the sdist contains `docs/examples/` (75 files) and no generated SARIF.
+- Reviews: three independent reviews (newcomer reading, accuracy of prose against the code,
+  completeness against the old manual and the reference) gave 63 findings; all were applied
+  except the per-section links from the README to manual chapter 7.
+- Decisions: ADR 0021.
+- Known limits / follow-up:
+  - The reference's examples are not run by the checker; converting them is follow-up work.
+  - Chapter 6 was checked against Claude Code's documentation, and the hook was run with the
+    documented event format, but nothing was run inside a Claude Code session, and installing
+    the plugin from GitHub is untested (the manual says so).
+  - The GitHub Action installs Custodes in its own environment, so audited modules cannot
+    import a project's third-party packages. This is now documented (manual 7.1, Reference
+    4.2); an action input for extra packages would remove the limit.
+  - The README (about 1,200 lines) has not been given the same rewrite.
+  - The manual's install steps assume the PyPI release (`pip install custodes`), which has not
+    been published yet.

@@ -1,183 +1,196 @@
-# Custodes user manual
+# Custodes manual
 
-This manual is the complete guide to Custodes 0.1.0: what it is for, how to install and use it,
-how to read its reports, and where its results stop being reliable. The
-[README](../README.md) is the short overview; this manual repeats some of its reference material
-so that you can work from one document.
+*Quis custodiet ipsos custodes?* Who guards the guards?
 
-**Conventions used in this manual**
+A *contract* says what a function must do. Tools can check that the code keeps its contract,
+but nothing checks the contract itself. If it says too little, the code passes every check and
+can still be wrong. Custodes checks the contract: does it say anything, would it catch a wrong
+program, does the code keep it, and does it mean the same as another version of it.
 
-- Commands are written as `custodes ...` and `python ...`. They assume that `custodes` is on your
-  `PATH` and that `python` can import it: installed from PyPI into the active environment, or
-  the activated virtual environment of a checkout (see [Install](#41-install)). If you use uv in
-  a checkout without activating the environment, put `uv run` in front of each command, or
-  `uv run --project /path/to/custodes` when you are somewhere else. Commands that use the
-  `examples/` files run in the root of a checkout.
-- Every output shown was produced by running the command shown, on Linux with Python 3.11 and
-  Z3 5.5.0. Long outputs are cut where a line shows `...`; nothing else was changed, except that
-  spaces at the ends of lines were removed. Timing columns (`ms`, `Wall time`) differ from run
-  to run and from machine to machine.
-- When its output is not a terminal, Custodes formats its text for 80 columns. In a terminal it
-  uses the width of the terminal, so line breaks can differ from the examples.
-- `$ echo $?` shows the exit code of the command before it.
+This manual is for Python developers. You do not need to know anything about formal
+verification. Each section starts with a situation where something goes wrong, then shows a
+small file and what Custodes says about it. Every output in this manual is real. A test runs
+each command shown here and checks that the output matches the page. Long reports are shortened:
+a line `...` marks lines left out, so your terminal shows more than the page.
+[Section 8](#8-reading-a-report) shows one report in full.
+
+**How to read it.** Read [section 1](#1-why-custodes-exists) (two minutes) to see whether you
+need Custodes, then do the [quick start](#2-quick-start) (five minutes). After that, go to what
+you need:
+
+- [section 4](#4-what-custodes-catches) for the problems Custodes finds;
+- [section 6](#6-custodes-with-ai-coding-agents) if an AI agent such as Claude Code writes your
+  code;
+- [section 7](#7-custodes-in-your-workflow) for CI, your test suite and other ways to use it.
+
+Every option, status and rule is in the [reference](REFERENCE.md).
 
 ## Contents
 
-1. [What Custodes is](#1-what-custodes-is)
-2. [Why you need it](#2-why-you-need-it)
-3. [Core concepts](#3-core-concepts)
-4. [Install and a five-minute tutorial](#4-install-and-a-five-minute-tutorial)
-5. [Use cases](#5-use-cases)
-6. [Writing good contracts](#6-writing-good-contracts)
-7. [Reading a report](#7-reading-a-report)
-8. [Command and configuration reference](#8-command-and-configuration-reference)
-9. [Limits: when not to trust a result](#9-limits-when-not-to-trust-a-result)
-10. [Troubleshooting and FAQ](#10-troubleshooting-and-faq)
-11. [Other documents](#11-other-documents)
+1. [Why Custodes exists](#1-why-custodes-exists)
+2. [Quick start](#2-quick-start)
+3. [Contracts in five minutes](#3-contracts-in-five-minutes)
+4. [What Custodes catches](#4-what-custodes-catches)
+5. [Comparing and clarifying specs](#5-comparing-and-clarifying-specs)
+6. [Custodes with AI coding agents](#6-custodes-with-ai-coding-agents)
+7. [Custodes in your workflow](#7-custodes-in-your-workflow)
+8. [Reading a report](#8-reading-a-report)
+9. [Can you trust a green result?](#9-can-you-trust-a-green-result)
+10. [Common problems](#10-common-problems)
+11. [Glossary](#11-glossary)
+12. [Where to go next](#12-where-to-go-next)
 
 ---
 
-## 1. What Custodes is
+## 1. Why Custodes exists
 
-Custodes checks **specifications**, not only code. A specification (a *spec*, or *contract*)
-says what a function must do: which inputs it accepts and what it must return. You write it as
-`@requires` / `@ensures` decorators on a typed Python function, or as assertions in an SMT-LIB2
-file (SMT-LIB2 is the standard text format of SMT solvers). Custodes then answers four
-questions:
+### 1.1 The problem: a contract that checks nothing
 
-1. Does the spec mean anything, or is it empty or always true?
-2. Is the spec strong enough to reject wrong implementations?
-3. Do two specs for the same requirement agree, and if not, on which input do they differ?
-4. Does the implementation satisfy its spec?
+You ask an AI coding agent to add a discount function and to make sure it is correct. It comes
+back with the code, a contract, and good news: the contract verifies. The contract says:
 
-It answers with the Z3 SMT solver (a program that proves or refutes logical formulas) and with
-real, sandboxed runs of your code. It is deterministic, runs offline, needs no API key for its
-core features, and never reports an undecided answer as a pass.
-
-Custodes is for:
-
-- developers who write or review contracts, often contracts written by AI coding agents;
-- people who run AI coding agents (for example Claude Code through the Model Context Protocol,
-  MCP) and want the agent to check its own specs;
-- CI maintainers who want a gate that fails on empty or weak specs;
-- ML researchers who train or evaluate models that write specs (a verifiable reward for
-  reinforcement learning with verifiable rewards, RLVR);
-- formal-methods users with SMT-LIB2 specs who want to check or compare them.
-
-## 2. Why you need it
-
-### 2.1 The problem: nothing checks the spec
-
-A verifier checks code against a spec. If the spec is wrong, the verifier still says "verified".
-So a green check mark proves only that the code does what the spec says, and nothing about
-whether the spec says what you meant. Three kinds of spec failure are common.
-
-### 2.2 Vacuous specs
-
-A *vacuous* spec checks nothing. Either no input is allowed (the preconditions can never hold),
-or every result is allowed (the postconditions always hold).
-
-Here an author meant "a percentage between 0 and 100" but wrote a range that no integer is in:
-
+<!-- excerpt: docs/examples/quickstart/1_weak/discount.py -->
 ```python
-from custodes import ensures, requires
-
-
 @requires("price >= 0")
-@requires("0 < percent < 1")
-@ensures("result == price - price * percent // 100")
-def discounted(price: int, percent: int) -> int:
-    return price - price * percent // 100
+@requires("0 <= percent <= 100")
+@ensures("result >= 0")
+@ensures("result <= price")
+def apply_discount(price: int, percent: int) -> int:
 ```
 
-An implementation check alone is satisfied. Engine 4 of Custodes (its implementation checker,
-see [3.3](#33-the-four-engines)), called on its own through the MCP tool `verify_python_impl`,
-reports a proof:
+The `@requires` lines are the *preconditions*: what a caller must pass in. The `@ensures` lines are
+the *postconditions*: what the function promises about its result. Together they are its *contract*,
+also called its *spec*. In words: give it a price that is not negative and a percentage from 0 to
+100, and the result is between 0 and the price. That sounds right. Now ask one question: would this
+contract notice if the function returned 0 for every price, and gave everything away? It would not,
+because 0 is between 0 and the price. Neither would it notice a function that ignored the discount
+and returned the full price.
 
-```json
-{
-  "all_verified": true,
-  "functions": [
-    {
-      "function": "discounted",
-      "status": "verified_proven",
-      ...
+"Verified" means that the code does what the contract says. It says nothing about whether the
+contract says what you need. A contract that says almost nothing is easy to verify, and easy to
+write by accident. This happens in several ways:
+
+- An agent told to "make verification pass" can make the contract weaker instead of making the
+  code right. Its pull request is green.
+- A precondition can be so strict that no input meets it. Then every implementation counts as
+  correct, including a wrong one.
+- A postcondition can repeat what the inputs already guarantee, so it holds whatever the function
+  returns.
+- Two people can turn one requirement into two contracts that disagree at the edge. "Free
+  shipping for orders of 50 or more" becomes `total >= 50` in one and `total > 50` in the other.
+- A model that is rewarded for writing specs that verify learns to write specs that say nothing.
+
+In each case every check is green, and the contract that was supposed to guard the code guards
+nothing.
+
+### 1.2 The idea: test the tests
+
+You test a smoke alarm with a little smoke, not by checking that it is quiet. Custodes does the
+same for contracts:
+
+- **It plants small bugs and watches whether the contract notices.** It makes copies of your
+  function with one deliberate mistake each, such as `return 0`, `<` changed to `<=`, or a
+  constant off by one. A good contract rejects each of them. One that survives is a bug your
+  contract would let through.
+- **It checks whether the contract says anything at all.** Can any input meet the
+  preconditions? Do the postconditions limit the result? Do the clauses contradict each other?
+- **It checks the code against the contract.** It proves the code correct for every allowed
+  input when it can, and otherwise runs it on many sample inputs.
+- **It compares two contracts.** It either proves that they mean the same, or shows an input on
+  which they differ.
+
+Every problem comes with a concrete example, such as "for `price=1, percent=0` the contract
+accepts both 1 and 0", or, when Custodes has proved that no example can exist (no input is
+allowed at all), with the clauses to blame. You do not have to take the verdict on trust.
+Custodes runs on your machine, needs no network or account for these checks, and gives the same
+answer every time for the same files and options. (A check close to its time limit can come out
+undecided on a much slower machine; [section 10](#10-common-problems) shows what to do.)
+
+### 1.3 What Custodes checks
+
+| Question | What goes wrong if nobody asks it | Section |
+|---|---|---|
+| Does the contract say anything? | A precondition no input meets, or a postcondition that is always true: every implementation passes. | [4.1](#41-a-precondition-that-no-input-can-meet) to [4.3](#43-clauses-that-contradict-each-other) |
+| Would it catch a wrong program? | The contract accepts wrong code, like `return 0` above. | [4.4](#44-a-contract-too-weak-to-catch-bugs), [4.5](#45-a-contract-that-allows-more-than-one-answer) |
+| Does the code keep it? | The code is wrong on an input that no test tried. | [4.6](#46-code-that-breaks-its-own-contract) |
+| Can a clause crash, or add nothing? | A clause fails on an empty list, or only repeats another clause. | [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) |
+| Do two contracts mean the same? | An old and a new version disagree on an edge case that nobody noticed. | [5.1](#51-did-the-meaning-change-compare-two-specs) |
+| Where is a requirement ambiguous? | Everyone codes a different reading of the same sentence. | [5.2](#52-find-the-ambiguity-in-a-requirement) |
+
+You can run these checks in four ways:
+- from the command line (`custodes audit`, `custodes diff`);
+- in CI, with the problems marked on the pull request ([7.1](#71-block-weak-contracts-in-ci));
+- from an AI coding agent ([6.3](#63-the-agents-loop-audit-fix-repeat));
+- from your own Python code ([7.3](#73-use-custodes-from-python)).
+
+### 1.4 Who it is for
+
+- **You do not write contracts yet.** A contract is a few lines that state a rule, like a test
+  that covers every input at once. Custodes proves that the code follows the rule, or gives you
+  the exact input where it does not. In [4.6](#46-code-that-breaks-its-own-contract), free
+  shipping fails at exactly 50.00, a case that tests at 30 and 80 would miss.
+- **You use AI coding agents** such as Claude Code. The agent writes code and contracts, and it
+  stops when its checks pass, which a contract that says little makes easy. With Custodes, the
+  agent audits its own contracts while it works and fixes what is weak
+  ([6.3](#63-the-agents-loop-audit-fix-repeat)), and before you merge you see whether its
+  contracts mean anything ([6.7](#67-review-an-ai-agents-pull-request)).
+  [Section 6](#6-custodes-with-ai-coding-agents) shows the setup.
+- **You maintain CI.** You want the build to fail when a contract is empty, weak or broken
+  ([7.1](#71-block-weak-contracts-in-ci)).
+- **You write contracts yourself.** You want to see which cases your contract leaves open, with
+  an example of each ([4.4](#44-a-contract-too-weak-to-catch-bugs)). With a switch, your tests
+  can also check the contracts on every call
+  ([7.2](#72-check-contracts-while-your-tests-run)).
+- **You review or change specs.** You want to know whether a new version means the same as the
+  old one ([5.1](#51-did-the-meaning-change-compare-two-specs)).
+- **You train or evaluate models that write specs.** You need a reward that a spec which says
+  nothing cannot earn ([7.5](#75-train-and-evaluate-models-that-write-specs)).
+- **You work with SMT solvers.** Your specs are SMT-LIB2 files
+  ([7.4](#74-specs-written-in-smt-lib2)).
+
+**What Custodes is not.**
+- It does not replace your tests.
+- It cannot tell whether a contract is the *right* one for your requirement. It can tell whether
+  the contract is empty, weak, consistent, and kept by the code. A contract copied from the code
+  passes every check, and only says "the code does what the code does".
+- It reads typed Python functions over `int`, `float`, `bool`, `str` and lists of these
+  ([3.2](#32-what-you-can-write-in-a-clause)), and SMT-LIB2 files.
+
+## 2. Quick start
+
+### 2.1 Install
+
+You need Python 3.11 or newer on Linux. (macOS is untested. On Windows, the checks that run your
+code do not work.)
+
+```bash
+pip install custodes
 ```
 
-That proof is true and useless: with no valid input, every implementation is "correct". (Its only
-finding is a `PROOF_UNCHECKED` note: Engine 4 could not run the code to cross-check the proof,
-because no input is valid.) The full audit catches it:
+That is everything this manual needs, except the two features that ask an LLM for help
+([5.2](#52-find-the-ambiguity-in-a-requirement) and part of
+[7.5](#75-train-and-evaluate-models-that-write-specs)), and pytest for the test-suite example of
+[7.2](#72-check-contracts-while-your-tests-run) (`pip install pytest`). Other ways to install, such
+as `uv tool install` or `pipx`, are in [Reference 3.1](REFERENCE.md#31-install).
 
-```console
-$ custodes audit discount.py
-...
-Engine 1 checks
-    check                  status    ms   clause
-    ────────────────────────────────────────────
-    vacuous_precondition   UNSAT    1.8
-    Engine 1 stopped after a hard-gate finding; the remaining checks did not
-    run.
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: no, the implementation could not be run (see PROOF_UNCHECKED)
-Mutation analysis: not run
+Every file this manual shows is in the repository, under
+[`docs/examples/`](examples/). To run the examples exactly as shown, clone it and work from its
+root:
 
-Findings (1 critical, 0 warning, 1 info)
-    CRITICAL (1)
-        CRITICAL  VACUOUS_PRECONDITION  in `discounted`
-            No input satisfies the preconditions: `0 < percent < 1` (line 5) is
-            unsatisfiable on its own. Every implementation satisfies this spec
-            vacuously; the remaining checks were skipped.
-            clause: `0 < percent < 1`
-            location: discount.py:5
-    INFO (1)
-        INFO  PROOF_UNCHECKED  in `discounted`
-            Z3's proof that `discounted` satisfies its contract could not be
-            cross-checked by running the implementation: no valid inputs found:
-            sampling found no input that satisfies the preconditions and domain
-            bounds. The verdict rests on the symbolic proof alone.
-            location: discount.py:7
-
-Verdict: FAILED
-...
-$ echo $?
-1
+```bash
+git clone https://github.com/saliAlavi/custodes.git
+cd custodes
+python -m venv .venv && source .venv/bin/activate
+pip install -e .
 ```
 
-The other kind of vacuous spec is a postcondition that is always true. A common form restates
-the precondition instead of saying anything about the result:
+### 2.2 Your first audit
 
-```python
-from custodes import ensures, requires
+An AI coding agent wrote this function, together with a *contract*: the `@requires` lines say
+what a caller must pass in, and the `@ensures` lines say what the function promises about its
+return value, `result`. ([Section 3](#3-contracts-in-five-minutes) explains contracts.)
 
-
-@requires("len(xs) > 0")
-@ensures("len(xs) > 0")
-def largest(xs: list[int]) -> int:
-    best = xs[0]
-    for x in xs:
-        if x > best:
-            best = x
-    return best
-```
-
-```console
-$ custodes audit largest.py
-...
-Findings (1 critical, 1 warning, 1 info)
-    CRITICAL (1)
-        CRITICAL  TAUTOLOGICAL_POSTCONDITION  in `largest`
-            Any return value satisfies the spec: for every valid input the
-            postcondition `len(xs) > 0` (line 5) holds whatever the function
-            returns (it follows from the preconditions alone), so the spec
-            checks nothing about the result.
-...
-```
-
-### 2.3 Weak specs
-
-A *weak* spec is not empty, but it accepts wrong implementations. This contract looks
-reasonable:
-
+<!-- file: docs/examples/quickstart/1_weak/discount.py -->
 ```python
 from custodes import ensures, requires
 
@@ -187,1082 +200,2229 @@ from custodes import ensures, requires
 @ensures("result >= 0")
 @ensures("result <= price")
 def apply_discount(price: int, percent: int) -> int:
-    """Price after a percentage discount, rounded down to whole cents."""
+    """The price in cents after a percentage discount, rounded down to whole cents."""
     return price - price * percent // 100
 ```
 
-The implementation satisfies it, and Z3 proves that. But `return 0` would satisfy it too, and so
-would `return price` (no discount at all). Custodes finds this by *mutation testing*: it makes
-small changes to the code (*mutants*) and checks whether the spec rejects each changed version.
+The contract says that the discounted price is between 0 and the original price. That sounds
+right, and the code really does keep that promise, so a tool that only checks the code against
+its contract would report "verified".
+Now ask Custodes:
 
+<!-- cwd: docs/examples/quickstart/1_weak -->
 ```console
-$ custodes audit pricing.py
+$ custodes audit discount.py
 ...
 Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+...
 Mutation analysis (symbolic): MKS 0.38 (3/8) is below the threshold 0.85
-    8 candidates, 8 evaluated: 3 killed, 5 survived, 0 equivalent, 0 undecided,
-    0 unknown
-    Surviving mutants (5)
+...
         M001 [return, symbolic] line 10: `return price - price * percent // 100`
         -> `return 0`
-            ...
+...
             witness: price=1, percent=0 -> reference=1, mutant=0
 ...
 Verdict: FAILED
     - `apply_discount`: mutation kill score 0.38 is below the minimum 0.85
+$ echo $?
+1
 ```
 
-The witness line reads: for `price=1, percent=0` the real code returns 1, the mutant returns 0,
-and the contract accepts both. [Use case 5.1](#51-review-contracts-written-by-an-ai-agent)
-continues this example, and shows that a precise contract also finds a real bug in this code.
+Three lines tell the story:
 
-### 2.4 Intent drift
+- `Implementation: VERIFIED_PROVEN` says the code keeps its contract. Custodes *proved* this for
+  every allowed input, not just a few test values; `(symbolic)` means it was decided by logic,
+  not by running samples. This is all a tool that only checks the code would tell you.
+- `MKS 0.38 (3/8)` is the surprise. Custodes made 8 small, deliberate bugs in the code, called
+  *mutants*, and checked whether the contract rejects each one. It rejected only 3. The other 5
+  are wrong programs that the contract would also call correct. The *kill score* (MKS) is the
+  share it catches: 0.38 here, and Custodes asks for at least 0.85 by default.
+- `M001 ... -> return 0` is one of the 5 survivors: a function that makes everything free.
+  `[return, symbolic]` says that it changes a return value and was judged by logic. Its
+  *witness* is a concrete case: with `price=1, percent=0`, the real code (the `reference`)
+  returns 1, the mutant returns 0, and the contract accepts both.
 
-Two specs written for the same English requirement often disagree on edge cases. Take the
-requirement "shipping is free for orders of 50 or more; otherwise it costs 7". Two people (or two
-model samples) write:
+So the contract would not notice if the function gave everything away. The verdict is `FAILED`
+and the exit code is 1, so in CI this stops the merge.
 
+### 2.3 Make the contract say what you mean
+
+The docstring states the actual rule: the price after the discount, rounded down to whole cents.
+Write that rule as the postcondition, in place of the two loose bounds. Write it from the
+requirement, not by copying the code: a contract copied from the code agrees with the code, bugs
+included ([section 9](#9-can-you-trust-a-green-result) shows this very function passing every
+check with a copied contract).
+
+<!-- excerpt: docs/examples/quickstart/2_exact/discount.py -->
 ```python
-# shipping_a.py
+@requires("price >= 0")
+@requires("0 <= percent <= 100")
+@ensures("result == price * (100 - percent) // 100")
+```
+
+<!-- cwd: docs/examples/quickstart/2_exact -->
+```console
+$ custodes audit discount.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: price=1, percent=1 -> result=1
+...
+Verdict: FAILED
+...
+```
+
+Custodes has found a real bug. A 1% discount on a price of 1 cent leaves 0.99 cents, which the
+docstring says to round down to 0. The code rounds the *discount* down instead (1% of 1 cent
+becomes 0 cents) and so charges the full cent. The `counterexample` line is that exact input. The
+weak contract could never have shown this, because it accepted both answers.
+
+Either the code or the docstring is wrong. Here the docstring is the requirement, so fix the
+code:
+
+<!-- excerpt: docs/examples/quickstart/3_fixed/discount.py -->
+```python
+    return price * (100 - percent) // 100
+```
+
+<!-- cwd: docs/examples/quickstart/3_fixed -->
+```console
+$ custodes audit discount.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis (symbolic): MKS 1.00 (11/11) meets the threshold 0.85
+...
+Findings: none
+
+Verdict: PASSED
+$ echo $?
+0
+```
+
+Now the code is proved to follow the rule. Custodes also ran it on 50 sample inputs to confirm
+the proof, and every one of the 11 deliberate bugs is caught.
+
+> **In short:** a contract can pass verification and still accept wrong code. Custodes measures
+> whether your contract would catch real mistakes, and once it is precise, it checks the code
+> against it.
+
+[Section 8](#8-reading-a-report) explains the rest of the report.
+
+## 3. Contracts in five minutes
+
+This is all you need to write the contracts in this manual. The full language is in
+[Reference 5.1](REFERENCE.md#51-the-clause-language).
+
+### 3.1 Preconditions and postconditions
+
+A contract is a set of rules, called *clauses*, written as decorators on a function. Each clause
+is a Python expression in a string.
+
+- `@requires("...")` is a **precondition**: what the caller must make true before calling. It
+  can use the parameters.
+- `@ensures("...")` is a **postcondition**: what the function promises afterwards. It can use
+  the parameters and `result`, the value the function returns.
+
+<!-- file: docs/examples/contracts/withdraw.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("balance >= 0")
+@requires("amount > 0")
+@ensures("implies(amount <= balance, result == balance - amount)")
+@ensures("implies(amount > balance, result == balance)")
+def withdraw(balance: int, amount: int) -> int:
+    """Take `amount` out of `balance`, or keep the balance if it does not cover the amount."""
+    if amount <= balance:
+        return balance - amount
+    return balance
+```
+
+Read it aloud: *the caller passes a balance of at least 0 and an amount above 0. If the balance
+covers the amount, the result is the balance minus the amount. If not, the result is the
+balance, unchanged.* `implies(a, b)` means "if `a`, then `b`". It is how you write a rule that
+applies only in some cases. Here there is one clause per case, and together they fix exactly one
+right answer for every input.
+
+An input that meets every precondition is a **valid input**. Custodes checks the postconditions
+for valid inputs only; what happens on other inputs is the caller's problem.
+
+<!-- cwd: docs/examples/contracts -->
+```console
+$ custodes audit withdraw.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis (symbolic): MKS 1.00 (8/8) meets the threshold 0.85
+...
+Verdict: PASSED
+```
+
+This is what a good contract looks like to Custodes. The code is proved to keep it, and each of
+the 8 deliberate bugs is caught.
+
+The decorators do nothing when your program runs: they return your function unchanged and only
+record the contract for Custodes. So they cost nothing in production. To have them checked on
+every call while your tests run, see [7.2](#72-check-contracts-while-your-tests-run).
+
+Your module imports `custodes`, so Custodes must be installed wherever the module runs. If it
+should not be a dependency of your program, write the clauses in the docstring instead (lines
+that start with `requires:` and `ensures:`), or use the optional import that
+[Reference 5.2](REFERENCE.md#52-what-custodes-reads) shows. `@invariant("...")` is also
+accepted, and is treated exactly like `@ensures`
+([Reference 5.1](REFERENCE.md#51-the-clause-language)).
+
+### 3.2 What you can write in a clause
+
+**Types.** Every parameter and the return value need a type annotation: `int`, `float`, `bool`,
+`str`, or a list of one of these, such as `list[int]`.
+
+**Expressions.** A clause can use:
+- arithmetic: `+ - * / // %`, and `**` with a small literal exponent such as `x ** 2`;
+- comparisons, including chains such as `0 <= i < len(xs)`, and `in` / `not in`;
+- `and`, `or`, `not`, `implies(a, b)` ("if a, then b"), `iff(a, b)` (both or neither),
+  `xor(a, b)` (exactly one) and `x if c else y`;
+- `len`, `abs`, `min`, `max`, `int`, `float` and `bool`;
+- indexing (`xs[i]`, `s[0]`);
+- module-level constants (`MAX_FEE`).
+
+**Rules over every element of a list.** `forall("i", lo, hi, body)` says that `body` holds for
+every `i` from `lo` up to, but not including, `hi`. `exists("i", lo, hi, body)` says that it
+holds for at least one such `i`:
+
+<!-- excerpt: docs/examples/contracts/largest.py -->
+```python
+@requires("len(xs) > 0")
+@ensures("forall('i', 0, len(xs), result >= xs[i])")
+@ensures("exists('i', 0, len(xs), result == xs[i])")
+def largest(xs: list[int]) -> int:
+```
+
+In words: the result is at least as large as every element, and it is one of the elements.
+
+**A clause that crashes does not hold.** `xs[0] > 0` is false for an empty list, because
+`xs[0]` raises an error. Guard it: `implies(len(xs) > 0, xs[0] > 0)` checks `xs[0]` only when the
+list is not empty. ([4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) shows what
+Custodes reports.)
+
+**Not supported:** method calls such as `s.startswith("x")`, calls to your own functions or
+`sorted`, slices, list literals and comprehensions. Custodes says which construct it cannot
+read. That function is then not audited, and the error fails the CI gate
+([section 10](#10-common-problems) shows the message).
+
+Custodes reads clauses with Python's own parser and never runs them with `eval`.
+
+### 3.3 How Custodes checks a contract
+
+Custodes answers its questions in two ways, and every report says which one it used.
+
+- **It proves.** Custodes turns the contract, and the function body when it can, into logic for
+  Z3, a solver that can either prove a statement for *every* input or find an input that
+  breaks it. A report that says `symbolic` or `VERIFIED_PROVEN` means "for every valid input",
+  not "for the inputs we tried". Custodes can do this for code without loops, made of
+  assignments, `if`/`else`, `return`, `raise` and `assert`, that calls only the builtins listed
+  in [3.2](#32-what-you-can-write-in-a-clause).
+- **It runs the code.** Code it cannot turn into logic, for example a loop, is run instead, in a
+  separate process, on 200 sampled valid inputs. The samples start with edge values such as 0,
+  -1, the empty string and the empty list, where the preconditions allow them. A result from
+  samples is strong evidence but not a proof, and the report says so:
+
+<!-- cwd: docs/examples/contracts -->
+```console
+$ custodes audit largest.py
+...
+Implementation: VERIFIED_BOUNDED (dynamic)
+    dynamic because: line 10: loops are not supported (only loop-free code is
+    translated symbolically)
+    samples: 200 tested, 0 not run, 0 inconclusive
+...
+Verdict: PASSED
+```
+
+Three more things hold for every check:
+- **Each problem comes with a witness:** the concrete input, and often the output, that shows
+  it. Custodes replays each witness in plain Python, and the report says so if Python
+  disagrees with the solver. When Custodes proves that no example can exist, for example that
+  no input meets the preconditions, the finding names the clauses instead.
+- **The same files give the same report.** The solver and the sampler use fixed seeds. (A
+  question close to the time limit can be decided on one machine and come out `UNKNOWN` on a
+  much slower one.)
+- **"Undecided" is never a pass.** If Z3 cannot decide a question in time, the report says
+  `UNKNOWN`. When the verdict depends on that question, the CI gate fails.
+
+**Options you may want.** `custodes audit --help` lists them all, and
+[Reference 7.2](REFERENCE.md#72-custodes-audit-path) explains each:
+
+- `--fn NAME` audits only the functions with that name;
+- `--min-mks` sets the minimum kill score (0.85 by default);
+- `--timeout-ms` gives Z3 more time per question (5000 ms by default);
+- `--samples N` sets how many inputs are tried when the code is run (200 by default);
+- `--max-mutants N` sets how many mutants are judged per function (50 by default);
+- `--seed N` gives a different, still repeatable, run.
+
+[Section 9](#9-can-you-trust-a-green-result) says when a green result is worth less than it
+looks.
+
+## 4. What Custodes catches
+
+Each section here is one problem that Custodes finds: the situation in which it happens, the
+smallest file that shows it, what Custodes reports, and how to fix it.
+
+- [4.1](#41-a-precondition-that-no-input-can-meet) to
+  [4.3](#43-clauses-that-contradict-each-other): contracts that say nothing.
+- [4.4](#44-a-contract-too-weak-to-catch-bugs) and
+  [4.5](#45-a-contract-that-allows-more-than-one-answer): contracts that say too little.
+- [4.6](#46-code-that-breaks-its-own-contract): code that breaks its contract.
+- [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing): clauses that can crash, or
+  that add nothing.
+
+You do not have to ask for any of these checks. `custodes audit` runs all of them on every
+function that has a contract.
+
+### 4.1 A precondition that no input can meet
+
+**The situation.** A tool that checks code against its contract looks only at the inputs that
+the `@requires` lines allow, the *valid inputs*. If a slip in a range allows none, there is
+nothing to check, and the tool reports "proved" for right and wrong code alike. An AI agent can
+do the same: told to make a failing check pass, it keeps adding `@requires` lines until the
+failing inputs are gone, and every other input with them.
+
+**Try it.** The author of this contract thought of a percentage as a fraction, like 0.25 for 25%.
+But `percent` is an `int`, and no whole number lies strictly between 0 and 1:
+
+<!-- file: docs/examples/no_valid_input/1_typo/discount.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("price >= 0")
+@requires("0 < percent < 1")
+@ensures("result == price * (100 - percent) // 100")
+def apply_discount(price: int, percent: int) -> int:
+    """The price in cents after a percentage discount, rounded down to whole cents."""
+    return price - price * percent // 100
+```
+
+<!-- cwd: docs/examples/no_valid_input/1_typo -->
+```console
+$ custodes audit discount.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: no, the implementation could not be run (see PROOF_UNCHECKED)
+Mutation analysis: not run
+
+Findings (1 critical, 0 warning, 1 info)
+    CRITICAL (1)
+        CRITICAL  VACUOUS_PRECONDITION  in `apply_discount`
+            No input satisfies the preconditions: `0 < percent < 1` (line 5) is
+            unsatisfiable on its own. Every implementation satisfies this spec
+            vacuously; the remaining checks were skipped.
+...
+Verdict: FAILED
+...
+$ echo $?
+1
+```
+
+**What the output tells you.**
+
+- `VERIFIED_PROVEN` says that Custodes *proved* the code keeps its contract: it reasoned about
+  every valid input, not just a few test values. That is true, and it means nothing, because
+  there are no valid inputs. This is the code with the rounding bug of
+  [2.3](#23-make-the-contract-say-what-you-mean), and with this contract even `return -1` gets
+  the same line. A tool that only checks the code stops here and reports success.
+- `cross-checked: no` is the first hint. Custodes normally confirms a proof by also running the
+  code on sample valid inputs, and here it could not find a single one. The INFO note that was
+  cut, `PROOF_UNCHECKED`, says the same: the proof was not confirmed by running the code.
+- `VACUOUS_PRECONDITION` is the real answer. Custodes proved that no input meets the
+  preconditions, and it names the clause to blame. *Vacuous* means empty: the contract rules out
+  every input, so it promises nothing. When two clauses clash, such as `0 <= percent <= 100` and
+  `percent > 100`, the message names both and says that they contradict each other.
+
+Custodes skips its remaining checks on the contract, and the mutation analysis, because none of them
+means anything for an empty contract. The finding is CRITICAL, so the verdict is `FAILED` and the
+exit code is 1: in CI, the merge stops.
+
+**How to fix it.** Write the range you meant:
+
+<!-- excerpt: docs/examples/no_valid_input/2_fixed/discount.py -->
+```python
+@requires("price >= 0")
+@requires("0 <= percent <= 100")
+@ensures("result == price * (100 - percent) // 100")
+```
+
+<!-- cwd: docs/examples/no_valid_input/2_fixed -->
+```console
+$ custodes audit discount.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: price=1, percent=1 -> result=1
+...
+Verdict: FAILED
+...
+```
+
+Now that real inputs are allowed, Custodes finds the rounding bug that the typo was hiding. The
+*counterexample* is a concrete valid input on which the code breaks its contract. Fix the code
+as in [2.3](#23-make-the-contract-say-what-you-mean), and the audit passes.
+
+> **In short:** a contract that allows no input makes any code "correct". Custodes catches it and
+> fails the audit.
+
+Details: [Reference 1.1](REFERENCE.md#11-vacuous-specs).
+
+### 4.2 A postcondition that is always true
+
+**The situation.** A *postcondition* (`@ensures`) is the function's promise about its return
+value, which the clause calls `result`. It protects you only if a wrong return value would break
+it. A clause that is true whatever the function returns lets any code pass: a tool that checks
+code against the contract proves `return 10**9` as happily as the right answer. Such clauses
+look like checks in a review, which is why they slip through.
+
+**Try it.** The author wanted to promise that a withdrawal never leaves a negative balance, but
+wrote the clause about the inputs instead of about `result`:
+
+<!-- file: docs/examples/always_true/1_inputs_only/withdraw.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("0 <= amount <= balance")
+@ensures("balance - amount >= 0")
+def withdraw(balance: int, amount: int) -> int:
+    """The balance left after taking out amount."""
+    return balance - amount
+```
+
+<!-- cwd: docs/examples/always_true/1_inputs_only -->
+```console
+$ custodes audit withdraw.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis: not run
+
+Findings (1 critical, 1 warning, 0 info)
+    CRITICAL (1)
+        CRITICAL  TAUTOLOGICAL_POSTCONDITION  in `withdraw`
+            Any return value satisfies the spec: for every valid input the
+            postcondition `balance - amount >= 0` (line 5) holds whatever the
+            function returns (it follows from the preconditions alone), so the
+            spec checks nothing about the result.
+...
+Verdict: FAILED
+...
+```
+
+**What the output tells you.**
+
+- `VERIFIED_PROVEN` and `cross-checked` say that the code keeps its contract: proved for every
+  valid input, and confirmed by running it on 50 sample inputs. True again, and empty again. If
+  the body were `return balance + amount`, a bug that creates money, these two lines would be
+  exactly the same.
+- `TAUTOLOGICAL_POSTCONDITION` says why. A *tautology* is a statement that is always true.
+  Custodes proved that no return value can break this postcondition: `0 <= amount <= balance`
+  already makes `balance - amount >= 0` true before the function even runs. That is what "it
+  follows from the preconditions alone" means.
+- The warning that was cut, `UNDERSPECIFIED_OUTPUT`, follows from the same mistake: for one
+  input, the contract accepts both 0 and 1 ([4.5](#45-a-contract-that-allows-more-than-one-answer)).
+
+Custodes reports the same CRITICAL finding whenever the postconditions together cannot fail: no
+`@ensures` at all, only `result == result`, only a precondition copied as a postcondition, or only a
+case that never happens, such as `implies(amount > balance, result == balance)` when the
+precondition already says `amount <= balance`. Such a clause next to one that does limit `result` is
+only a `REDUNDANT_CLAUSE` warning ([4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing)).
+
+**How to fix it.** Say what the result is:
+
+<!-- excerpt: docs/examples/always_true/2_fixed/withdraw.py -->
+```python
+@requires("0 <= amount <= balance")
+@ensures("result == balance - amount")
+```
+
+<!-- cwd: docs/examples/always_true/2_fixed -->
+```console
+$ custodes audit withdraw.py
+...
+Mutation analysis (symbolic): MKS 1.00 (3/3) meets the threshold 0.85
+...
+Findings: none
+
+Verdict: PASSED
+```
+
+Now the clause can fail, and it does fail for wrong code: Custodes made 3 small, deliberate bugs
+in the function (*mutants*), and the contract rejects all 3. The *kill score* (MKS) is the share
+it rejects, here 1.00. [4.4](#44-a-contract-too-weak-to-catch-bugs) is about this measure.
+
+> **In short:** a postcondition must be able to fail. If no return value can break it, it checks
+> nothing.
+
+Details: [Reference 1.1](REFERENCE.md#11-vacuous-specs).
+
+### 4.3 Clauses that contradict each other
+
+**The situation.** If two postconditions contradict each other, no code can satisfy both, so
+every version of the code fails. The failure looks like a bug in the code, so you, or an agent,
+fix the code. Then the other clause fails, and the loop ends only when someone loosens the
+contract, often in the wrong place. A common cause is a rule that changed: the new clause was
+added next to the old one instead of replacing it.
+
+**Try it.** A library raised its late fee from 50 to 75 cents a day. Someone updated the code
+and added a clause for the new rule, but left the old clause in. The function is only called
+for books that are at least one day late:
+
+<!-- file: docs/examples/contradiction/1_stale/late_fee.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("days_late >= 1")
+@ensures("result == 50 * days_late")
+@ensures("result == 75 * days_late")
+def late_fee(days_late: int) -> int:
+    """The fee in cents for returning a book late: 75 cents per day."""
+    return 75 * days_late
+```
+
+<!-- cwd: docs/examples/contradiction/1_stale -->
+```console
+$ custodes audit late_fee.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: days_late=1 -> result=75
+...
+Findings (2 critical, 0 warning, 0 info)
+    CRITICAL (2)
+        CRITICAL  UNSATISFIABLE_SPEC  in `late_fee`
+            No return value satisfies the postconditions for any valid input:
+            `result == 50 * days_late` (line 5) and `result == 75 * days_late`
+            (line 6) contradict each other for every valid input. No
+            implementation can meet this spec.
+...
+```
+
+**What the output tells you.**
+
+- `VIOLATED` with its counterexample says that for one day late the code returns 75, and the
+  contract rejects that. On its own, this line says "fix the code". Change the code to return
+  `50 * days_late`, and the counterexample becomes `days_late=1 -> result=50`, which breaks the
+  other clause.
+- `UNSATISFIABLE_SPEC` says where the problem really is. Custodes proved that for every valid
+  input, no return value satisfies both clauses, and it names the two clauses. *Unsatisfiable*
+  means that nothing can satisfy it. Fix the contract, not the code.
+
+**When the clauses agree somewhere.** Custodes reports `UNSATISFIABLE_SPEC` only when the
+clauses clash on *every* valid input, so that no input has any allowed result. If they agree on
+even one input, you get only the violation. Let the function accept on-time returns as well:
+
+<!-- excerpt: docs/examples/contradiction/2_from_zero/late_fee.py -->
+```python
+@requires("days_late >= 0")
+```
+
+<!-- cwd: docs/examples/contradiction/2_from_zero -->
+```console
+$ custodes audit late_fee.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: days_late=1 -> result=75
+...
+Findings (1 critical, 0 warning, 0 info)
+    CRITICAL (1)
+        CRITICAL  IMPL_VIOLATION  in `late_fee`
+...
+```
+
+For 0 days, both rules give a fee of 0, so the contract is no longer impossible everywhere, and
+only the violation remains. Overlapping cases cause the same thing: with
+`implies(total >= 50, result == 0)` and `implies(total < 100, result == 5)`, no result is
+allowed for totals from 50 to 99, so any code fails there. So when code that you believe is
+right "violates" its contract, read the clause that the counterexample names: the mistake may
+be in the clause.
+
+**How to fix it.** Delete the stale clause:
+
+<!-- excerpt: docs/examples/contradiction/3_fixed/late_fee.py -->
+```python
+@requires("days_late >= 1")
+@ensures("result == 75 * days_late")
+```
+
+<!-- cwd: docs/examples/contradiction/3_fixed -->
+```console
+$ custodes audit late_fee.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+...
+Verdict: PASSED
+```
+
+> **In short:** when no result can satisfy a contract, Custodes tells you that the contract is
+> wrong, so you do not spend your time fixing code that was right.
+
+Details: [Reference 5.4](REFERENCE.md#54-common-mistakes-and-how-custodes-reports-them).
+
+### 4.4 A contract too weak to catch bugs
+
+**The situation.** Your payment service has a `fee` function, and its *contract* (the `@requires`
+and `@ensures` lines that state what it needs and what it promises) says only that the fee is
+never negative. Months later a refactor makes every customer pay nothing. The contract still
+holds, the build stays green, and the bug ships. A contract like this is *weak*: it is true, but
+it accepts almost any answer, so it cannot catch mistakes.
+
+**Try it.** The docstring states the rule; the contract only says `result >= 0`:
+
+<!-- file: docs/examples/weak_contract/1_weak/fee.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("amount >= 0")
+@ensures("result >= 0")
+def fee(amount: int, premium: bool) -> int:
+    """The fee in cents for a payment of `amount` cents.
+
+    Premium customers pay nothing. Payments under 100 cents pay a flat 5 cents.
+    Larger payments pay 5%, rounded down.
+    """
+    if premium:
+        return 0
+    if amount < 100:
+        return 5
+    return amount // 20
+```
+
+<!-- cwd: docs/examples/weak_contract/1_weak -->
+```console
+$ custodes audit fee.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+...
+Mutation analysis (symbolic): MKS 0.10 (2/20) is below the threshold 0.85
+    22 candidates, 22 evaluated: 2 killed, 18 survived, 2 equivalent, 0
+    undecided, 0 unknown
+...
+        M001 [branch, symbolic] line 12: `if premium` -> `if True`
+...
+            witness: amount=0, premium=False -> reference=5, mutant=0
+...
+        M004 [constant, symbolic] line 13: `return 0` -> `return 1`
+...
+            witness: amount=0, premium=True -> reference=0, mutant=1
+...
+Verdict: FAILED
+    - `fee`: mutation kill score 0.10 is below the minimum 0.85
+```
+
+**What the output tells you.** Custodes proved that the code keeps its contract for every input
+the `@requires` lines allow (`VERIFIED_PROVEN`), so a tool that only checks the code would stop
+here. Custodes goes on and tests the contract itself:
+
+- It made 22 *mutants*: copies of `fee` that each contain one small, deliberate bug, of the kind
+  people really make: a branch that is always taken, a constant off by one, a flipped comparison,
+  a wrong return value.
+- For each mutant it asks: is there a *valid input* (one the `@requires` lines allow) on which
+  the contract rejects the mutant's answer? If so, the mutant is *killed*: the contract would
+  catch that bug. If the mutant answers differently and the contract accepts it, the mutant
+  *survived*: that bug would ship. `symbolic` means Custodes decided this by logic, for all
+  valid inputs at once, not by trying a few values.
+- The *kill score* (MKS, mutation kill score) is killed / (killed + survived): 2 of 20, so 0.10.
+  A function needs at least 0.85 to pass. A lower score is reported as the finding `WEAK_SPEC`.
+- Each survivor comes with a *witness*, one concrete input that shows the problem. M001 treats
+  every customer as premium: for a normal payment of 0 cents your code (the *reference*) charges
+  5 and the mutant charges 0. M004 charges premium customers 1 cent. `result >= 0` accepts all of
+  these answers.
+
+Why 20 and not 22? Two mutants change `amount < 100` into `amount <= 100` and `amount < 101`.
+They only differ from your code at exactly 100 cents, and there both branches charge 5 cents
+(`100 // 20` is 5). Custodes proved that these *equivalent* mutants return the same value as
+your code for every valid input. They are not bugs, so they do not count.
+
+**How to fix it.** Read each survivor as a question that the contract does not answer. M004 asks
+"what does a premium customer pay?" The docstring answers: nothing. Add that rule (`implies(a, b)`
+means "if `a`, then `b`"):
+
+<!-- excerpt: docs/examples/weak_contract/2_premium/fee.py -->
+```python
+@requires("amount >= 0")
+@ensures("result >= 0")
+@ensures("implies(premium, result == 0)")
+```
+
+<!-- cwd: docs/examples/weak_contract/2_premium -->
+```console
+$ custodes audit fee.py
+...
+Mutation analysis (symbolic): MKS 0.25 (5/20) is below the threshold 0.85
+...
+        M001 [branch, symbolic] line 13: `if premium` -> `if True`
+...
+            witness: amount=0, premium=False -> reference=5, mutant=0
+        M006 [branch, symbolic] line 15: `if amount < 100` -> `if True`
+...
+            witness: amount=120, premium=False -> reference=6, mutant=5
+...
+```
+
+The mutants that charge premium customers are now killed (5 killed, up from 2). Every survivor
+left has a witness with `premium=False`: a normal customer making a small payment (`amount=0`) or
+a large one (`amount=120`). Those are the other two rules of the docstring. Add them;
+`result >= 0` can go, because the three rules imply it (Custodes would report it as redundant,
+see [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing)):
+
+<!-- excerpt: docs/examples/weak_contract/3_exact/fee.py -->
+```python
+@requires("amount >= 0")
+@ensures("implies(premium, result == 0)")
+@ensures("implies(not premium and amount < 100, result == 5)")
+@ensures("implies(not premium and amount >= 100, result == amount // 20)")
+```
+
+<!-- cwd: docs/examples/weak_contract/3_exact -->
+```console
+$ custodes audit fee.py --min-mks 1.0
+...
+Mutation analysis (symbolic): MKS 1.00 (20/20) meets the threshold 1.00
+...
+Findings: none
+
+Verdict: PASSED
+```
+
+Every mutant is killed. `--min-mks` sets the score a function needs to pass (0.85 by default);
+1.0 is the strictest setting and accepts no survivor at all.
+
+> **In short:** Custodes plants small bugs in your code and counts how many your contract would
+> catch. Each survivor, with its witness, points at a rule the contract is missing.
+
+Details: [Reference 2.6](REFERENCE.md#26-the-mutation-kill-score) and
+[Reference 6.3](REFERENCE.md#63-implementations-mutants-and-witnesses).
+
+### 4.5 A contract that allows more than one answer
+
+**The situation.** For most functions, one input has one right answer: `clamp(12, 0, 10)` must
+be 10. If the contract also accepts 3 or 7, two versions of the code that disagree can both
+pass, and the bug in one of them goes unnoticed. Custodes looks for an input on which the
+contract accepts two different results, and shows it to you. Sometimes several answers are what
+you want, and then you can say so.
+
+**Try it.** `implies(a, b)` means "if `a`, then `b`". This contract says what `clamp` returns
+when `x` is inside the range, but for an `x` outside it, only "somewhere in the range":
+
+<!-- file: docs/examples/several_answers/1_missing_case/clamp.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("lo <= hi")
+@ensures("lo <= result <= hi")
+@ensures("implies(lo <= x <= hi, result == x)")
+def clamp(x: int, lo: int, hi: int) -> int:
+    """x, moved into the range lo..hi if it is outside."""
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+```
+
+<!-- cwd: docs/examples/several_answers/1_missing_case -->
+```console
+$ custodes audit clamp.py
+...
+        WARNING  UNDERSPECIFIED_OUTPUT  in `clamp`
+            The postconditions allow more than one return value: for x=1, lo=-1,
+            hi=0 both result=-1 and result=0 satisfy every postcondition. If one
+            exact result is intended, strengthen the postconditions; if several
+            are, mark the function @spec_meta(nondeterministic=True).
+...
+Verdict: FAILED
+    - `clamp`: mutation kill score 0.58 is below the minimum 0.85
+```
+
+**What the output tells you.** The finding comes with a *witness*, a concrete case: `x=1` is above
+the range -1..0, so the answer must be 0, yet the contract also accepts -1. Code that returns `lo`
+for every `x` outside the range would pass. This warning alone does not fail the verdict. Here the
+verdict fails for a related reason: Custodes made 14 small, deliberate bugs in the code (*mutants*).
+12 of them behave differently from the code, and the contract accepts 5 of those, so its *kill
+score*, the share it rejects, is 7/12 = 0.58, below the default minimum of 0.85
+([4.4](#44-a-contract-too-weak-to-catch-bugs)).
+
+**How to fix it.** Write one clause for each case. The range clause can go, because the three
+cases imply it:
+
+<!-- excerpt: docs/examples/several_answers/2_all_cases/clamp.py -->
+```python
+@requires("lo <= hi")
+@ensures("implies(x < lo, result == lo)")
+@ensures("implies(lo <= x <= hi, result == x)")
+@ensures("implies(x > hi, result == hi)")
+```
+
+<!-- cwd: docs/examples/several_answers/2_all_cases -->
+```console
+$ custodes audit clamp.py
+...
+Mutation analysis (symbolic): MKS 1.00 (12/12) meets the threshold 0.85
+...
+Findings: none
+
+Verdict: PASSED
+```
+
+**When several answers are intended.** A function that returns a `float` usually cannot promise
+one exact value, so its contract allows a small error on purpose. Without the first decorator
+below, Custodes would warn that for `route_km=1.0` both 0.333333333 and 0.3333333330013021 are
+allowed. That is true, and it is what you meant: times 3, both are within a billionth of a
+kilometre of 1 km. `@spec_meta(nondeterministic=True)` says so (import `spec_meta` too):
+
+<!-- file: docs/examples/several_answers/3_intended/legs.py -->
+```python
+from custodes import ensures, requires, spec_meta
+
+
+@spec_meta(nondeterministic=True)
+@requires("1.0 <= route_km <= 1000.0")
+@ensures("abs(result * 3 - route_km) <= 1e-9 * route_km")
+def leg_length(route_km: float) -> float:
+    """The length of each leg when a route is split into three equal legs."""
+    return route_km / 3
+```
+
+<!-- cwd: docs/examples/several_answers/3_intended -->
+```console
+$ custodes audit legs.py
+...
+Findings (0 critical, 0 warning, 3 info)
+...
+Verdict: PASSED
+```
+
+The warning is gone. The three INFO notes say that Custodes treats `float` values as exact real
+numbers; [section 9](#9-can-you-trust-a-green-result) explains when that matters.
+
+The marker turns off this one warning and nothing else.
+
+If your code itself picks one of several allowed answers (a random delay before a retry, either
+of two equally busy servers), mutants that pick another allowed answer survive, and the kill
+score drops even for a good contract. Audit such a function in a run of its own with a lower
+minimum, for example `custodes audit retry.py --fn retry_delay --min-mks 0.5`, and write down why
+([Reference 5.3](REFERENCE.md#53-patterns-for-strong-postconditions)).
+
+> **In short:** if one input should have one answer, the contract must name it. If several
+> answers are fine, mark the function `nondeterministic=True`.
+
+Details: [Reference 6.4](REFERENCE.md#64-every-finding-kind).
+
+### 4.6 Code that breaks its own contract
+
+**The situation.** The requirement says "orders of 50.00 or more ship free". The code says
+`if total > 5000`. Tests with orders of 30.00 and 80.00 pass, and the first customer whose cart
+comes to exactly 50.00 pays for shipping. Bugs at a boundary hide between test values. When the
+contract states the requirement, Custodes checks the code against it for every valid input and
+gives you the input that breaks it.
+
+**Try it.** The contract is written from the requirement; the code has the off-by-one bug:
+
+<!-- file: docs/examples/broken_code/1_wrong/shipping.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("total >= 0")
+@ensures("implies(total >= 5000, result == 0)")
+@ensures("implies(total < 5000, result == 499)")
+def shipping(total: int) -> int:
+    """Shipping cost in cents. Orders of 50.00 or more ship free; others pay 4.99."""
+    if total > 5000:
+        return 0
+    return 499
+```
+
+<!-- cwd: docs/examples/broken_code/1_wrong -->
+```console
+$ custodes audit shipping.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: total=5000 -> result=499
+...
+    failing clause: `implies(total >= 5000, result == 0)`
+...
+Verdict: FAILED
+    - IMPL_VIOLATION in `shipping`: `shipping` violates postcondition
+      `implies(total >= 5000, result == 0)` (line 5) on the valid input
+      total=5000: it returns 499.
+...
+```
+
+**What the output tells you.** `VIOLATED` means that Custodes found a *valid input* (one the
+`@requires` lines allow) on which the code breaks its contract. The *counterexample* is that
+input: for a total of 5000 cents the code returns 499. `failing clause` names the `@ensures` rule
+(the *postcondition*) that it breaks. Custodes also ran the code on that input to make sure the
+answer is real. In the verdict, `IMPL_VIOLATION` is the name of this problem; it is CRITICAL, the
+most severe level, so the run fails. The report also shows a low kill score
+([4.4](#44-a-contract-too-weak-to-catch-bugs)); ignore it until the code is fixed, because while
+the code is wrong, a surviving mutant can be the correct code (here, one changes `>` to `>=`).
+
+**How to fix it.** Change `>` to `>=`:
+
+<!-- excerpt: docs/examples/broken_code/2_fixed/shipping.py -->
+```python
+    if total >= 5000:
+```
+
+<!-- cwd: docs/examples/broken_code/2_fixed -->
+```console
+$ custodes audit shipping.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis (symbolic): MKS 1.00 (13/13) meets the threshold 0.85
+...
+Verdict: PASSED
+```
+
+**Proved, or checked on samples.** Custodes checks code in one of two ways, and the report says
+which:
+
+- **Proved** (`VERIFIED_PROVEN`, marked `symbolic`). Custodes translates the function into logic
+  and asks Z3, the solver Custodes uses, for a valid input that breaks the contract. When Z3 shows
+  that no such input exists, that is a *proof*: it covers every valid input, not just the ones a
+  test would try. This works for code without loops: assignments, `if`/`elif`/`else`, `return`,
+  `raise` and `assert`. Custodes then still runs your real code on up to 50 valid inputs (the
+  `cross-checked:` line). If Python disagrees with the proof, Python wins and the result becomes
+  `VIOLATED`. This catches the places where the logic differs from Python, mainly floats, which
+  Z3 treats as exact real numbers ([section 9](#9-can-you-trust-a-green-result)).
+- **Checked on samples** (`VERIFIED_BOUNDED`, marked `dynamic`). Code that Custodes cannot
+  translate, such as a loop or a call to another of your functions, is run on *sampled inputs*:
+  valid inputs that Custodes generates, 200 by default. `VERIFIED_BOUNDED` means that every
+  sample kept the contract. That is good evidence, but not a proof.
+
+Here is a loop. The contract says that the result is at least every price (`forall` checks the
+rule for each index `i` of the list) and is one of the prices (`exists`):
+
+<!-- excerpt: docs/examples/broken_code/3_loop/priciest.py -->
+```python
+@requires("len(prices) > 0")
+@ensures("forall('i', 0, len(prices), result >= prices[i])")
+@ensures("exists('i', 0, len(prices), result == prices[i])")
+def priciest(prices: list[int]) -> int:
+    """The highest price in a non-empty cart."""
+    best = prices[0]
+    for price in prices:
+        if price > best:
+            best = price
+    return best
+```
+
+<!-- cwd: docs/examples/broken_code/3_loop -->
+```console
+$ custodes audit priciest.py
+...
+Implementation: VERIFIED_BOUNDED (dynamic)
+    dynamic because: line 10: loops are not supported (only loop-free code is
+    translated symbolically)
+    samples: 200 tested, 0 not run, 0 inconclusive
+...
+Verdict: PASSED
+```
+
+The `dynamic because:` line says why there is no proof. If a sample had broken the contract, the
+result would be `VIOLATED (dynamic)` with that sample as the counterexample. The samples are
+small (lists of at most 8 elements, numbers mostly between -1000 and 1000), so a bug that only
+shows on a longer list is missed ([Reference 8](REFERENCE.md#8-limits-when-not-to-trust-a-result)
+shows one).
+
+> **In short:** with a contract written from the requirement, Custodes either proves that the
+> code follows it, or gives you an input where it does not. Code with loops is checked on
+> samples, and the report says so.
+
+Details: [Reference 2.3](REFERENCE.md#23-the-four-engines) and
+[Reference 2.4](REFERENCE.md#24-verdicts).
+
+### 4.7 Clauses that can crash, and clauses that add nothing
+
+**The situation.** A clause is a Python expression, so it can raise an error: `xs[0]` on an
+empty list, or `a // b` when `b` is 0. Custodes treats a clause that raises as false. So a
+postcondition that crashes on some input allows no result at all for that input, and correct
+code is reported as broken. The opposite problem is milder: a clause that the others already
+imply adds nothing but noise. Custodes warns you about both.
+
+**Try it.** The code returns 0 when nobody has voted, as its docstring says, but the contract
+divides by `votes` without checking it:
+
+<!-- file: docs/examples/crash_and_redundant/1_crash/rating.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("stars >= 0")
+@requires("votes >= 0")
+@ensures("result >= 0")
+@ensures("result == stars // votes")
+def average_rating(stars: int, votes: int) -> int:
+    """The average rating, rounded down; 0 when nobody has voted yet."""
+    if votes == 0:
+        return 0
+    return stars // votes
+```
+
+<!-- cwd: docs/examples/crash_and_redundant/1_crash -->
+```console
+$ custodes audit rating.py
+...
+Implementation: VIOLATED (symbolic)
+    counterexample: stars=0, votes=0 -> result=0
+...
+        WARNING  PARTIAL_CLAUSE  in `average_rating`
+            The postcondition `result == stars // votes` (line 7) cannot be
+            evaluated for a valid input and a result that pass the preceding
+            postconditions: for stars=0, votes=0, result=0 it raises in Python
+...
+Verdict: FAILED
+...
+```
+
+**What the output tells you.** For `votes=0`, the clause `result == stars // votes` raises
+`ZeroDivisionError`. A clause that raises does not hold, so no result is allowed for that input,
+and the code's correct answer, 0, "violates" the contract. That is the `VIOLATED` line, and it
+fails the verdict. `PARTIAL_CLAUSE` gives the reason: the clause is *partial*, meaning that it can
+be evaluated for only part of the valid inputs. Contract checks during your tests
+([7.2](#72-check-contracts-while-your-tests-run)) follow the same rule: with them turned on,
+`average_rating(0, 0)` raises `ContractViolation`.
+
+In a precondition, a clause that raises rejects the input. `@requires("xs[0] > 0")` quietly
+makes the empty list invalid, and Custodes reports `PARTIAL_CLAUSE` with the witness `xs=[]`.
+
+**How to fix it.** Guard the division with `implies`, which looks at its second part only when
+the first is true, and state the empty case too:
+
+<!-- excerpt: docs/examples/crash_and_redundant/2_guarded/rating.py -->
+```python
+@requires("stars >= 0")
+@requires("votes >= 0")
+@ensures("result >= 0")
+@ensures("implies(votes > 0, result == stars // votes)")
+@ensures("implies(votes == 0, result == 0)")
+```
+
+<!-- cwd: docs/examples/crash_and_redundant/2_guarded -->
+```console
+$ custodes audit rating.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+...
+Findings (0 critical, 1 warning, 0 info)
+    WARNING (1)
+        WARNING  REDUNDANT_CLAUSE  in `average_rating`
+            The postcondition `result >= 0` (line 6) is redundant: given the
+            preconditions it is implied by the other postconditions, so removing
+            it does not change which return values are allowed.
+...
+Verdict: PASSED
+$ echo $?
+0
+```
+
+The crash is gone and the code is proved correct. One warning is left: `result >= 0` is
+*redundant*, because the two exact cases already imply it. It does no harm. Delete it to keep the
+contract short, or keep it as documentation. A redundant clause that protects a later one, such
+as `votes != 0` before `stars // votes <= 5`, is reported as a guard, so that you do not simply
+delete it.
+
+**Which findings stop CI.** The verdict is `PASSED` and the exit code is 0, because these
+warnings do not fail the audit. Every CRITICAL finding does, and so do the warnings that report
+a check that did not pass:
+
+| Finding | Severity | Fails the audit |
+|---|---|---|
+| `VACUOUS_PRECONDITION` ([4.1](#41-a-precondition-that-no-input-can-meet)) | CRITICAL | yes |
+| `TAUTOLOGICAL_POSTCONDITION` ([4.2](#42-a-postcondition-that-is-always-true)) | CRITICAL | yes |
+| `UNSATISFIABLE_SPEC` ([4.3](#43-clauses-that-contradict-each-other)) | CRITICAL | yes |
+| `IMPL_VIOLATION` ([4.6](#46-code-that-breaks-its-own-contract)) | CRITICAL | yes |
+| `UNSUPPORTED_SPEC`, a contract Custodes cannot read ([section 10](#10-common-problems)) | CRITICAL | yes |
+| `WEAK_SPEC` ([4.4](#44-a-contract-too-weak-to-catch-bugs)) | WARNING | yes: the kill score is below the minimum |
+| `IMPL_UNVERIFIED`, code that could not be checked ([section 10](#10-common-problems)) | WARNING | yes |
+| `SOLVER_UNKNOWN`, a question Z3 could not decide ([section 10](#10-common-problems)) | WARNING | yes, when the verdict depends on it |
+| `UNDERSPECIFIED_OUTPUT` ([4.5](#45-a-contract-that-allows-more-than-one-answer)) | WARNING | no |
+| `PARTIAL_CLAUSE` | WARNING | no (the violation it often causes does) |
+| `REDUNDANT_CLAUSE` | WARNING | no |
+
+`SOLVER_UNKNOWN` fails the audit when Z3 could not decide one of the checks of 4.1 to 4.3, or
+could not judge enough mutants to be sure of the kill score. All the rules are in
+[Reference 2.7](REFERENCE.md#27-the-ci-gate-and-exit-codes).
+
+> **In short:** guard every division and index in a clause, because a clause that crashes
+> counts as false. Redundant clauses are harmless: remove them or keep them as documentation.
+
+Details: [Reference 6.2](REFERENCE.md#62-engine-1-checks-which-answer-is-good).
+
+## 5. Comparing and clarifying specs
+
+Sometimes the question is not whether one contract is good, but whether two of them agree. They
+might be the old and the new version of a contract, two people's versions of the same
+requirement, or the different things one sentence of English could mean.
+
+### 5.1 Did the meaning change? Compare two specs
+
+A *contract*, or spec, is the `@requires` and `@ensures` lines that say what a function accepts
+and what it promises. Two contracts can look alike and both pass every check, yet mean different
+things; code written against the wrong one then does the wrong thing, and nothing complains. This
+happens when two people, or two runs of an AI model, write a contract for the same requirement,
+and when someone rewrites a contract and believes it still says the same. `custodes diff` tells
+you whether two contracts mean the same thing, and if they do not, it shows you an input where
+they differ.
+
+**The situation.** Your shop's rule is "shipping is free for orders of 50 or more; otherwise it
+costs 7". Two developers each write the function with a contract. `@requires` is the
+*precondition*: it says which inputs are *valid*. `@ensures` is the *postcondition*: it says what
+the return value, `result`, must be. Here is the first version:
+
+<!-- file: docs/examples/compare/shipping_a.py -->
+```python
+from custodes import ensures, requires
+
+
 @requires("total >= 0")
 @ensures("implies(total >= 50, result == 0)")
 @ensures("implies(total < 50, result == 7)")
+def shipping(total: int) -> int:
+    """Shipping cost: free for orders of 50 or more, otherwise 7."""
+    return 0 if total >= 50 else 7
+```
 
-# shipping_b.py
-@requires("total > 0")
+The second, `shipping_b.py`, has the same docstring and this contract; its code returns
+`0 if total > 50 else 7`:
+
+<!-- excerpt: docs/examples/compare/shipping_b.py -->
+```python
+@requires("total >= 0")
 @ensures("implies(total > 50, result == 0)")
 @ensures("implies(total <= 50, result == 7)")
 ```
 
-Both look right. `custodes diff` finds the exact inputs where they differ (the full files are
-in [use case 5.4](#54-detect-intent-drift-between-two-specs)):
+Both pass a full audit. Custodes proves that each function follows its own contract. It also
+plants small deliberate bugs, called *mutants*, in each function, and each contract catches all of
+them: the *kill score* (MKS), the share of mutants caught, is 1.00
+([4.4](#44-a-contract-too-weak-to-catch-bugs) explains it):
 
+<!-- cwd: docs/examples/compare -->
+```console
+$ custodes audit shipping_a.py shipping_b.py
+...
+Mutation analysis (symbolic): MKS 1.00 (13/13) meets the threshold 0.85
+...
+Mutation analysis (symbolic): MKS 1.00 (14/14) meets the threshold 0.85
+...
+Verdict: PASSED
+```
+
+An audit checks a contract against itself and against its code; it cannot know which rule you
+meant. Comparing the two contracts shows that they are not the same rule:
+
+<!-- cwd: docs/examples/compare -->
 ```console
 $ custodes diff shipping_a.py shipping_b.py
 Spec diff: spec A `shipping` vs spec B `shipping` ──────────────────────────────
 Verdict: INEQUIVALENT
-Queries
-    query           status   meaning
-    ───────────────────────────────────────────
-    precondition    SAT      disagreement found
-    postcondition   SAT      disagreement found
-Precondition disagreement
-    input: total=0
-    spec A (`shipping`): ACCEPTS
-    spec B (`shipping`): REJECTS
+...
 Postcondition disagreement
     input: total=50
     output: result=0
     spec A (`shipping`): ALLOWS
     spec B (`shipping`): FORBIDS
 ...
+            clause: `implies(total <= 50, result == 7)`
+            location: shipping_b.py:6
+...
+$ echo $?
+1
 ```
 
-An order of exactly 50 ships free under spec A and costs 7 under spec B. The requirement says
-"50 or more", so spec B is wrong on that edge.
+**What the output tells you.**
 
-### 2.5 Where this hurts in practice
+- `INEQUIVALENT` means the two contracts do not mean the same thing.
+- The lines under `Postcondition disagreement` are a *witness*: one concrete case where they
+  differ. For an order of exactly 50, contract A allows free shipping (`result=0`) and contract
+  B forbids it.
+- `clause` and `location` point at the line of B that makes the difference.
 
-- **AI agents that write both the code and the spec.** An agent asked to "add contracts and make
-  verification pass" can write a contract that the code passes because the contract checks
-  almost nothing. CI turns green, and a reviewer sees decorators and assumes they mean
-  something.
-- **CI gates.** A gate that only runs a verifier cannot tell a strong spec from an empty one.
-- **Reinforcement learning with verifiable rewards (RLVR).** If a model is rewarded when "the
-  spec verifies", it learns to write specs that always verify: tautologies, contradictory
-  preconditions, or preconditions that admit one input. This is *reward hacking*. A reward must
-  measure what the spec says, not only whether it verifies.
-- **Reviews of formal specs.** Two specs for one requirement, or an old and a new version of a
-  spec, can differ on edge cases that nobody notices by reading.
+Turn the witness into a question for whoever owns the rule: "Is an order of exactly 50 free?" The
+rule says "50 or more", so B is wrong, and so is the code written against it.
 
-### 2.6 How Custodes approaches it
+`custodes diff` never runs your code and ignores the function bodies. It compares the two contracts
+as formulas with Z3, the solver Custodes uses, so `EQUIVALENT` is a proof that no input tells them
+apart, not the result of a few tests. (For `float` values the proof is over exact real numbers, and
+the report adds a `FLOAT_ABSTRACTION` note; [section 9](#9-can-you-trust-a-green-result) explains
+why that matters.)
 
-- **Proofs where possible.** Specs and loop-free code are translated to Z3 formulas. A vacuous
-  precondition, a tautology, a correct implementation or an equivalence is *proved*, not
-  guessed from tests. A proof that an implementation is correct is also cross-checked by
-  running the code, and when Python disagrees, Python wins.
-- **Mutation testing to measure strength.** The *mutation kill score* (MKS) is the share of
-  behaviour-changing mutants that the spec rejects. Each surviving mutant comes with a concrete
-  input on which a wrong program passes.
-- **Differential equivalence.** Two specs are compared with Z3; any difference comes with a
-  witness input (and output).
-- **Deterministic and offline by default.** Z3 runs with a fixed seed, inputs are sampled from a
-  seeded generator, and the same input gives the same report. No network and no API key are
-  needed, except for the two LLM features.
-- **Honest about what it does not know.** Z3 can answer *unknown* (for example after a timeout).
-  Custodes reports this as `UNKNOWN` and never counts it as a pass. When a result rests on
-  sampling instead of a proof, or on an abstraction (floats as real numbers), the report says
-  so.
+**Second use: check a rewrite.** A teammate folds contract A's two postconditions into one line,
+`@ensures("result == (0 if total >= 50 else 7)")`, in `refactor_1.py`:
 
-## 3. Core concepts
-
-This section defines the words the rest of the manual uses.
-
-### 3.1 Contracts
-
-A **contract** (or spec) is a set of **clauses**. Each clause is a Python expression in a string.
-
-| Clause | Written as | Meaning |
-|---|---|---|
-| Precondition | `@requires("expr")` | What a caller must guarantee. It can use the parameters. |
-| Postcondition | `@ensures("expr")` | What the function must guarantee. It can use the parameters and `result`, the return value. |
-| Invariant | `@invariant("expr")` | Treated exactly like a postcondition (ADR 0003). Finding messages call it "the invariant" (`details.clause_kind` is `invariant`); the contract listing and the JSON list it with the postconditions. |
-| Metadata | `@spec_meta(nondeterministic=..., domain_bounds=...)` | Optional settings, see below. Keyword arguments only. |
-
-**Domain bounds.** `@spec_meta(domain_bounds={"n": (0, 100)})` limits an `int` parameter to an
-inclusive range. Unlike a precondition, the bounds limit *every* question Custodes asks about the
-spec. They also steer the input sampler.
-
-**Nondeterministic.** `@spec_meta(nondeterministic=True)` says that several results are correct
-for one input. It turns off the `UNDERSPECIFIED_OUTPUT` check.
-
-A **valid input** is an input that is inside the domain bounds and satisfies every precondition.
-
-**A clause holds if and only if it can be evaluated without an error and is true.** `xs[0] > 0`
-does not hold for an empty list, and `a // b == q` does not hold when `b == 0`. So a precondition
-that would raise rejects the input, and a postcondition that would raise rejects the output
-(ADR 0002).
-
-The **implementation** is the body of the function under the decorators. An SMT-LIB2 spec has
-no implementation.
-
-### 3.2 Z3 answers and witnesses
-
-Every question Custodes asks Z3 has one of three answers:
-
-- **SAT**: Z3 found an example (a *model*). Custodes turns it into a **witness**: concrete
-  input values, and often output values, that show the answer.
-- **UNSAT**: Z3 proved that no example exists.
-- **UNKNOWN**: Z3 could not decide, for example because of the time limit (default 5000 ms per
-  query) or because a formula with quantifiers is too hard. UNKNOWN is never a pass.
-
-Witnesses from Z3 are *replayed*: Custodes evaluates them again with Python semantics. If the
-replay disagrees, the report adds `WITNESS_REPLAY_MISMATCH`.
-
-### 3.3 The four engines
-
-| Engine | Question it answers | How | Main output |
-|---|---|---|---|
-| 1. Vacuity | Is the spec meaningful? Is it consistent? Is any clause redundant? Does it fix one result per input? Can a clause raise? | Z3 queries on the spec alone | Six checks and their findings |
-| 2. Mutation | Is the spec strong enough to reject wrong code? | Mutants of the implementation, classified with Z3 or by running them | MKS, surviving mutants with witnesses |
-| 3. Equivalence | Do two specs mean the same? | Two Z3 queries (preconditions, postconditions) | `EQUIVALENT`, `INEQUIVALENT` or `UNKNOWN`, with witnesses |
-| 4. Verifier | Does the implementation satisfy its spec? | A Z3 proof for loop-free code, cross-checked by running the code on up to 50 sampled valid inputs; otherwise runs on sampled valid inputs | A verification status and a counterexample |
-
-`custodes audit` runs Engine 1, then Engine 4, then Engine 2 on every function with a contract.
-Engine 2 does not run after a CRITICAL Engine 1 finding. `custodes diff` runs Engine 3.
-
-**Symbolic and dynamic mode.** Engines 2 and 4 work in *symbolic* mode when the function body
-can be translated to Z3: loop-free code made of assignments, `if`/`elif`/`else`, `return`,
-`raise` and `assert`, using parameters, locals and the supported builtins. Otherwise they work in
-*dynamic* mode: they run the code in a separate worker process (the *sandbox*) on sampled valid
-inputs (200 by default). Dynamic results are evidence, not proofs.
-
-**The cross-check of a proof.** When Z3 proves an implementation correct, Engine 4 still runs
-it in the sandbox on up to 50 sampled valid inputs (fewer when `--samples` is smaller, or when
-fewer valid inputs exist). Python is the reference: a sample that breaks the contract turns the
-proof into `VIOLATED` (in dynamic mode), with a `PROOF_CONTRADICTED` warning that says why the
-proof was wrong, usually the float abstraction ([section 9](#9-limits-when-not-to-trust-a-result)).
-When no sample could run, the proof stands with a `PROOF_UNCHECKED` note, and the gate can still
-pass. That includes a module that does not load in the sandbox: with `import nosuchmodule_xyz`
-at the top, a proved `inc` passes, and the note says `the implementation could not be loaded in
-the sandbox: import failed: ModuleNotFoundError: No module named 'nosuchmodule_xyz'`. Read
-`PROOF_UNCHECKED` notes.
-
-### 3.4 Verdicts
-
-**Implementation status** (Engine 4; the terminal shows the upper-case form, JSON the lower-case
-form):
-
-| Status | Meaning |
-|---|---|
-| `VERIFIED_PROVEN` | Z3 proved that the implementation satisfies the contract for every valid input, and running it on the cross-check samples agreed (or no sample could run, which a `PROOF_UNCHECKED` note says). |
-| `VERIFIED_BOUNDED` | The implementation satisfied the contract on every sampled valid input. Not a proof. |
-| `VIOLATED` | A valid input exists on which the implementation raises, returns a value of the wrong type, or returns a value that breaks a postcondition. In dynamic mode a call that does not finish within the per-call time limit (2 s by default) also counts as a violation. The counterexample shows it. A run that contradicts a Z3 proof also gives `VIOLATED`. |
-| `UNKNOWN` | No decision: Z3 was undecided and no sample was conclusive, or the module could not be loaded. |
-| `NOT_APPLICABLE` | There is no implementation (SMT-LIB2 specs). |
-
-**Mutant status** (Engine 2):
-
-| Status | Meaning | Counted in MKS? |
-|---|---|---|
-| `killed` | The contract rejects the mutant on some valid input. | yes |
-| `survived` | On some valid input the mutant behaves differently from the original, and the contract accepts the mutant's result. | yes |
-| `equivalent` | Z3 proved that the mutant behaves like the original on every valid input. | no |
-| `undecided_or_equivalent` | Dynamic mode: no sample showed a difference. Maybe equivalent, not proved. | no |
-| `unknown` | Could not be classified (for example Z3 timed out and no sample was conclusive). | only in the lower bound |
-
-**Equivalence status** (Engine 3): `EQUIVALENT` (both disagreement queries are UNSAT),
-`INEQUIVALENT` (a witness was found), `UNKNOWN` (not decided). In a disagreement, each spec
-**ACCEPTS** or **REJECTS** an input, and **ALLOWS** or **FORBIDS** an output.
-
-### 3.5 Findings and severities
-
-A **finding** is one issue or notice about one function. Every finding has a *kind* (for example
-`WEAK_SPEC`) and a *severity*:
-
-- **CRITICAL**: a defect. Every CRITICAL finding fails the CI gate.
-- **WARNING**: a problem to look at. Warnings alone do not fail the gate (but see `WEAK_SPEC`
-  and the gate rules below).
-- **INFO**: a notice about how a result was obtained, for example "this was sampled, not
-  proved".
-
-Section [7.4](#74-every-finding-kind) lists all 19 kinds.
-
-### 3.6 The mutation kill score
-
-```text
-MKS             = killed / (killed + survived)
-MKS lower bound = killed / (killed + survived + unknown)
+<!-- cwd: docs/examples/compare -->
+```console
+$ custodes diff shipping_a.py refactor_1.py
+Spec diff: spec A `shipping` vs spec B `shipping` ──────────────────────────────
+Verdict: EQUIVALENT
+...
+Findings: none
+$ echo $?
+0
 ```
 
-Equivalent and undecided mutants are not counted. The lower bound is the score you would get if
-every unclassified mutant survived. When no mutant behaves differently from the original, the MKS
-is undefined (`null` in JSON). The default threshold is 0.85 (`--min-mks`).
+The meaning is unchanged, proved for every order. Another teammate makes the same change and also
+tightens the precondition to `total > 0`, because "an order is never empty" (`refactor_2.py`):
 
-### 3.7 The CI gate and exit codes
+<!-- cwd: docs/examples/compare -->
+```console
+$ custodes diff shipping_a.py refactor_2.py
+...
+Verdict: INEQUIVALENT
+...
+Precondition disagreement
+    input: total=0
+    spec A (`shipping`): ACCEPTS
+    spec B (`shipping`): REJECTS
+...
+$ echo $?
+1
+```
 
-The **CI gate** is the pass/fail verdict of `custodes audit`. The report lists every reason it
-fails (`failure_reasons`); it passes (`passed: true`) when there is none. The gate fails on:
+This time the difference is in the inputs: a call with `total=0`, an empty cart, was valid and
+now breaks the contract. The exit code is 0 only when Custodes proves the two equivalent. If Z3
+cannot decide in time, the verdict is `UNKNOWN` and the exit code is also 1, so a script or CI job
+can use `custodes diff` to stop a change that alters a contract's meaning.
 
-1. any CRITICAL finding, including a file or function that could not be loaded and a contract
-   that Custodes does not audit (for example on a method, see [6.2](#62-what-custodes-reads));
-2. a hard-gate Engine 1 check (vacuous precondition, unsatisfiable spec, tautological
-   postcondition) that Z3 could not decide;
-3. an implementation that is not verified (`VIOLATED` or `UNKNOWN`; `NOT_APPLICABLE` is exempt);
-4. an MKS below the minimum;
-5. unknown mutants that could bring the score below the minimum (the lower bound is below it).
+Good to know:
 
-Every command uses the same **exit codes**:
+- Parameters are matched by position, so their names may differ. The witness uses A's names.
+- Each file must contain exactly one function with a contract, or you name one with `--fn`.
+- Either file can be an SMT-LIB2 spec ([7.4](#74-specs-written-in-smt-lib2)). To compare more
+  than two contracts at once, see [5.2](#52-find-the-ambiguity-in-a-requirement).
 
-| Code | Meaning |
-|---|---|
-| `0` | Passed: the audit gate passed, the specs are proved equivalent, the candidates agree, or the benchmark passed (with `bench --model`: every task was scored). |
-| `1` | The check ran and failed: the gate failed, the specs are not proved equivalent, the candidates disagree, a trap was missed. |
-| `2` | Usage, load or internal error: bad options, nothing could be loaded, the LLM is not available, a `bench --model` task could not be scored, the output could not be written, or a bug. |
+> **In short:** `custodes diff` proves that two contracts mean the same, or shows you an input
+> where they do not.
 
-Exit code 1 never means a crash. It means "the gate failed", not "there are findings".
-`REDUNDANT_CLAUSE`, `UNDERSPECIFIED_OUTPUT`, `PARTIAL_CLAUSE` and INFO notes alone give exit
-code 0. Besides any CRITICAL finding, the gate fails on two WARNING findings, `WEAK_SPEC` (the
-kill score is below the minimum) and `IMPL_UNVERIFIED` (the implementation check was
-undecided), when a hard-gate check is undecided, and when undecided mutants could bring the
-kill score below the minimum.
+Details: [Reference 4.4](REFERENCE.md#44-detect-intent-drift-between-two-specs) and
+[7.3](REFERENCE.md#73-custodes-diff-file_a-file_b).
 
-## 4. Install and a five-minute tutorial
+### 5.2 Find the ambiguity in a requirement
 
-### 4.1 Install
+Many bugs start as a sentence that two people read in two different ways. If you find that
+sentence before anyone writes code, the fix costs one question to the person who owns the
+requirement. `custodes disambiguate` looks for such sentences: it has an AI model write several
+contracts for the requirement independently, groups the ones that mean the same thing, and turns
+each disagreement into a yes-or-no question.
 
-You need Python 3.11 or later. Custodes is tested on Linux with Python 3.11 to 3.15. Its sandbox
-uses POSIX resource limits, so the checks that run code do not work on Windows, and its clean-up
-of left-over processes works only on Linux. macOS is untested.
+**The situation.** A ticket says: "Withdraw amount from balance; refuse (return the balance) when
+it is not covered." It reads clearly. But is a withdrawal of the whole balance "covered"? Is a
+withdrawal of 0 a valid request? Each developer answers these silently, writes a contract and code
+that agree with their own answer, and passes their own audit, as in
+[5.1](#51-did-the-meaning-change-compare-two-specs).
 
-**From PyPI**, into a virtual environment or as a stand-alone tool:
+**The command.** It needs the optional `[llm]` extra and an API key for the model:
 
 ```bash
-pip install custodes              # core: works offline, no API key
-pip install 'custodes[llm]'       # optional: adds the [llm] extra
-uv tool install custodes          # or: a stand-alone `custodes` command, with uv
-pipx install custodes             # or: the same, with pipx
-uvx custodes --version            # or: run it once without installing
+pip install 'custodes[llm]'
+export ANTHROPIC_API_KEY=...
 ```
 
-`python` can import `custodes` (for the [Python API](#59-the-python-api-in-your-own-tooling)
-and for runtime checks) only in an environment where it is installed with pip. A tool installed
-with `uv tool` or `pipx` gives you the `custodes` command alone.
-
-**From source**, to run the `examples/` files, to follow the parts of this manual that use them,
-or to work on Custodes. With [uv](https://docs.astral.sh/uv/), the project's own tool:
-
-```bash
-git clone https://github.com/saliAlavi/custodes.git
-cd custodes
-uv sync                       # creates .venv with Custodes, Z3 and the dev tools
-uv sync --extra llm           # optional: also installs the [llm] extra
-source .venv/bin/activate     # puts `custodes` on your PATH
-custodes --version
-```
-
-With pip, inside a virtual environment in the checkout:
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e .              # core: works offline, no API key
-pip install -e '.[llm]'       # optional: adds the [llm] extra
-custodes --version
-```
-
-Every way prints:
+Then you give it the requirement and the function's signature. Without a key, it stops before
+sending anything:
 
 ```console
-$ custodes --version
-custodes 0.1.0
+$ custodes disambiguate \
+    --req "Withdraw amount from balance; refuse (return the balance) when it is not covered." \
+    --sig "def withdraw(balance: int, amount: int) -> int"
+error: No Anthropic credentials found: set the ANTHROPIC_API_KEY environment variable (or sign in with `ant auth login`) to use Claude models.
+$ echo $?
+2
 ```
 
-The **`[llm]` extra** installs `anthropic>=2.20.0` and `openai>=3.66.0`. Only
-`custodes disambiguate` and `custodes bench --model` need it, and they also need an API key.
-Everything else works without it and without network access: `audit`, `diff`, `bench`, the MCP
-server and the Python API.
+(Without the `[llm]` extra, the error says how to install it instead.) With a key, Custodes asks
+the model for one contract per request, five times (`--samples` changes the number), so the
+model cannot make its answers agree with each other. It drops the answers it cannot read and the
+contracts that cannot mean anything: no valid input
+([4.1](#41-a-precondition-that-no-input-can-meet)), no possible result
+([4.3](#43-clauses-that-contradict-each-other)) or no limit on the result
+([4.2](#42-a-postcondition-that-is-always-true)). It compares the rest with each other as
+`custodes diff` does, and prints the groups and the questions. The default model is
+`claude-opus-5-5`; `--model gpt-5` uses OpenAI with `OPENAI_API_KEY`.
 
-### 4.2 Tutorial: from a weak contract to a strong one
+This manual cannot show you a model's answer: its examples run offline, and a model's answers
+change from run to run. The rest of this section runs the same steps on contracts written by
+hand, so the groups and questions you see are real.
 
-This tutorial takes about five minutes. You audit a good contract, then a weak one, and then you
-make the weak one strong by following the surviving mutants that Custodes reports.
+**Try it without a model.** In the Python API, anything with a `model` name and a `generate`
+method can stand in for the model. That is also how you compare contracts that several people
+wrote, for example in a review. Here are five readings of the ticket:
 
-**Step 1: audit a good contract.** From the root of the checkout, audit the example from the
-product spec, [`examples/withdraw.py`](../examples/withdraw.py):
-
+<!-- file: docs/examples/ambiguity/readings.py -->
 ```python
+"""Group five hand-written contracts for one requirement and print the questions (no LLM)."""
+
+from rich.console import Console
+
+from custodes.api import disambiguate
+from custodes.llm import GeneratedSpec
+from custodes.reporting.terminal import render_disambiguation
+
+REQUIREMENT = "Withdraw amount from balance; refuse (return the balance) when it is not covered."
+SIGNATURE = "def withdraw(balance: int, amount: int) -> int"
+REQUIRES = ["balance >= 0", "amount > 0"]
+
+# The contracts five readers wrote for the requirement: (requires, ensures).
+READINGS = [
+    (REQUIRES, ["result == (balance - amount if amount <= balance else balance)"]),
+    (REQUIRES, ["result == (balance if amount > balance else balance - amount)"]),
+    (REQUIRES, ["result == (balance - amount if amount < balance else balance)"]),
+    (
+        ["balance >= 0", "amount >= 0"],
+        ["result == (balance - amount if amount <= balance else balance)"],
+    ),
+    (REQUIRES, ["result == balance - amount", "result == balance"]),
+]
+
+
+class HandWritten:
+    """Gives the readings above to Custodes in place of an LLM."""
+
+    model = "hand-written"
+
+    def generate(self, requirement: str, signature: str, n: int) -> list[GeneratedSpec]:
+        return [GeneratedSpec(requires=r, ensures=e, raw="") for r, e in READINGS[:n]]
+
+
+report = disambiguate(REQUIREMENT, SIGNATURE, generator=HandWritten(), samples=len(READINGS))
+render_disambiguation(report, Console(width=80))
+```
+
+It prints the report that `custodes disambiguate` prints. The report calls each reading a
+*candidate* and each group a *cluster*:
+
+<!-- cwd: docs/examples/ambiguity -->
+```console
+$ python readings.py
+...
+Candidates (5 generated: 4 valid, 1 invalid)
+...
+    #4 invalid: UNSATISFIABLE_SPEC
+...
+Clusters (3)  agreement rate 50.0% (largest cluster: 2 of 4 valid candidates)
+    cluster 0: candidates #0, #1
+    cluster 1: candidates #2
+    cluster 2: candidates #3
+
+Questions (3)
+    1. When balance=1 and amount=1, should result=0 be allowed?
+        cluster 0 ALLOWS, cluster 1 FORBIDS
+    2. Should the input balance=0, amount=0 be accepted as valid?
+        cluster 0 REJECTS, cluster 2 ACCEPTS
+    3. When balance=1 and amount=1, should result=0 be allowed?
+        cluster 1 FORBIDS, cluster 2 ALLOWS
+```
+
+**What the output tells you.**
+
+- `4 valid, 1 invalid`: Custodes keeps four readings and drops #4, which promises two different
+  results at once, so no function can meet it (`UNSATISFIABLE_SPEC`, see
+  [4.3](#43-clauses-that-contradict-each-other)).
+- `Clusters (3)`: the four remaining readings mean three different things. Readings #0 and #1
+  put the two cases in a different order but mean the same, so they share a group. The
+  *agreement rate* is the share of the remaining readings that fall in the largest group: 2 of 4
+  here. When they all land in one group, it is 100% and `custodes disambiguate` exits with 0;
+  otherwise it exits with 1.
+- `Questions`: each pair of groups gives one question, built from an input where they differ.
+  Question 1: if you withdraw your whole balance (1 out of 1), is the result 0? Reading #2 says
+  no, it refuses. Question 2: is a withdrawal of 0 a valid call? Only reading #3 says yes.
+  Question 3 repeats question 1 for groups 1 and 2, so one answer settles both.
+
+**What to do next.** Send the questions to the owner of the ticket, write the answers into the
+requirement ("the amount must be positive; a withdrawal of the whole balance is allowed"), and
+run it again until all the readings agree. Each answer also gives you a test case.
+
+Two cautions. A model's answers are not repeatable, so two runs can give different contracts;
+everything after the answers is deterministic. And Custodes' own tests run this command against
+simulated model responses only; it has not been run against the live Anthropic or OpenAI APIs.
+
+> **In short:** if several careful readers write different contracts for one requirement, the
+> requirement is ambiguous, and Custodes tells you the exact questions to ask.
+
+Details: [Reference 4.5](REFERENCE.md#45-disambiguate-an-english-requirement-with-an-llm) and
+[7.4](REFERENCE.md#74-custodes-disambiguate---req-text---sig-text).
+
+## 6. Custodes with AI coding agents
+
+Coding agents such as Claude Code now write much of the code, and often the contracts and tests
+that check it as well. That is where a contract that checks nothing is most likely, and least
+likely to be noticed. This chapter shows how to work with an agent so that its contracts are
+worth something:
+
+- why an agent's contract needs checking ([6.1](#61-why-an-agents-contracts-need-checking));
+- how to set up Claude Code ([6.2](#62-set-up-claude-code)), what the agent then does
+  ([6.3](#63-the-agents-loop-audit-fix-repeat)), and what to ask it and how to check its work
+  ([6.4](#64-working-with-claude-what-to-ask-and-how-to-check-the-result));
+- how to make the audit run after every edit
+  ([6.5](#65-make-the-audit-automatic-with-a-hook));
+- other agents and editors ([6.6](#66-other-agents-and-editors));
+- how to review what an agent did ([6.7](#67-review-an-ai-agents-pull-request)), and how to
+  catch an agent that bends the contract instead of fixing the code
+  ([6.8](#68-when-an-agent-bends-the-contract-instead-of-fixing-the-code)).
+
+### 6.1 Why an agent's contracts need checking
+
+**The situation.** You ask a coding agent: "Write `withdraw(balance, amount)` with a Custodes
+contract, and check that the code keeps it." It writes this and reports success:
+
+<!-- file: docs/examples/agent/1_first_try/withdraw.py -->
+```python
+from custodes import ensures, requires
+
+
 @requires("balance >= 0")
 @requires("amount > 0")
-@ensures("result >= 0")
 @ensures("implies(amount <= balance, result == balance - amount)")
-@ensures("implies(amount > balance, result == balance)")
 def withdraw(balance: int, amount: int) -> int:
+    """Take amount out of the account; refuse (keep the balance) if it is too much."""
     if amount <= balance:
         return balance - amount
     return balance
 ```
 
-```console
-$ custodes audit examples/withdraw.py
-Custodes 0.1.0: 1 function audited in 1 file
-files: examples/withdraw.py
+The report is true: the code keeps its contract, for every valid input. But look at what the
+audit says about the contract:
 
-withdraw  examples/withdraw.py:18 ──────────────────────────────────────────────
-Contract
-    requires balance >= 0
-    requires amount > 0
-    ensures  result >= 0
-    ensures  implies(amount <= balance, result == balance - amount)
-    ensures  implies(amount > balance, result == balance)
-Engine 1 checks
-    check                        status    ms   clause
-    ────────────────────────────────────────────────────────────────────────────
-    vacuous_precondition         SAT      1.6
-    unsatisfiable_spec           SAT      1.8
-    tautological_postcondition   SAT      1.4
-    redundant_precondition[0]    SAT      1.0   balance >= 0
-    redundant_precondition[1]    SAT      0.9   amount > 0
-    redundant_postcondition[0]   UNSAT    1.3   result >= 0
-    redundant_postcondition[1]   SAT      1.3   implies(amount <= balance,
-                                                result == balance - amount)
-    redundant_postcondition[2]   SAT      1.2   implies(amount > balance, result
-                                                == balance)
-    underspecified_output        UNSAT    1.4
+<!-- cwd: docs/examples/agent -->
+```console
+$ custodes audit 1_first_try/withdraw.py
+...
 Implementation: VERIFIED_PROVEN (symbolic)
     cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (8/8) meets the threshold 0.85
-    8 candidates, 8 evaluated: 8 killed, 0 survived, 0 equivalent, 0 undecided,
-    0 unknown
-
-Findings (0 critical, 1 warning, 0 info)
-    WARNING (1)
-        WARNING  REDUNDANT_CLAUSE  in `withdraw`
-            The postcondition `result >= 0` (line 15) is redundant: given the
-            preconditions it is implied by the other postconditions, so removing
-            it does not change which return values are allowed.
-            clause: `result >= 0`
-            location: examples/withdraw.py:15
-
-Verdict: PASSED
-$ echo $?
-0
-```
-
-Read it from the top. Engine 1 found inputs that satisfy the preconditions (`SAT` on
-`vacuous_precondition` is good), and found that the postconditions do restrict the result (`SAT`
-on `tautological_postcondition` is good). Engine 4 proved the implementation correct for all
-inputs, and running it on 50 sampled valid inputs agreed with the proof (`cross-checked`).
-Engine 2 made 8 mutants and the contract rejects all of them. The one warning is true:
-`result >= 0` follows from the other two postconditions.
-
-**Step 2: audit a weak contract.** Work in a new, empty directory for your own files. Create
-`fee.py`. The function computes a payment fee in cents: premium customers pay nothing, payments
-under 100 cents pay a flat 5, larger payments pay 5% rounded down. The first contract only says
-that the fee is not negative:
-
-```python
-from custodes import ensures, requires
-
-
-@requires("amount >= 0")
-@ensures("result >= 0")
-def fee(amount: int, premium: bool) -> int:
-    """The fee for a payment of `amount` cents."""
-    if premium:
-        return 0
-    if amount < 100:
-        return 5
-    return amount // 20
-```
-
-```console
-$ custodes audit fee.py
-Custodes 0.1.0: 1 function audited in 1 file
-files: fee.py
-
-fee  fee.py:6 ──────────────────────────────────────────────────────────────────
-Contract
-    requires amount >= 0
-    ensures  result >= 0
-Engine 1 checks
-    check                        status    ms   clause
-    ──────────────────────────────────────────────────
-    vacuous_precondition         SAT      1.8
-    unsatisfiable_spec           SAT      1.0
-    tautological_postcondition   SAT      1.0
-    underspecified_output        SAT      1.6
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 0.10 (2/20) is below the threshold 0.85
-    22 candidates, 22 evaluated: 2 killed, 18 survived, 2 equivalent, 0
-    undecided, 0 unknown
-    Surviving mutants (5 of 18)
-        M001 [branch, symbolic] line 8: `if premium` -> `if True`
-            --- original
-            +++ mutant
-            @@ -4,3 +4,3 @@
-                 """The fee for a payment of `amount` cents."""
-            -    if premium:
-            +    if True:
-                     return 0
-            witness: amount=0, premium=False -> reference=5, mutant=0
-        M002 [branch, symbolic] line 8: `if premium` -> `if False`
-            ...
-            witness: amount=0, premium=True -> reference=0, mutant=5
-        M003 [return, symbolic] line 9: `return 0` -> `return 0 + 1`
-            ...
-            witness: amount=0, premium=True -> reference=0, mutant=1
-        M004 [constant, symbolic] line 9: `return 0` -> `return 1`
-            ...
-            witness: amount=0, premium=True -> reference=0, mutant=1
-        M006 [branch, symbolic] line 10: `if amount < 100` -> `if True`
-            ...
-            witness: amount=120, premium=False -> reference=6, mutant=5
-        ... and 13 more (see the JSON report)
-
-Findings (0 critical, 2 warning, 0 info)
-    WARNING (2)
-        WARNING  UNDERSPECIFIED_OUTPUT  in `fee`
-            The postconditions allow more than one return value: for amount=0,
-            premium=False both result=1 and result=0 satisfy every
-            postcondition. If one exact result is intended, strengthen the
-            postconditions; if several are, mark the function
-            @spec_meta(nondeterministic=True).
-            location: fee.py:6
-            witness: amount=0, premium=False -> r1=1, r2=0
-        WARNING  WEAK_SPEC  in `fee`
-            The contract of `fee` is weak: mutation kill score 0.10 (2/20) is
-            below the threshold 0.85. It kills 2 of the 20 behaviourally
-            distinct mutants and 18 survive: each survivor is a wrong
-            implementation the contract accepts (2 equivalent, 0 undecided and 0
-            unknown mutants are not counted). For example, line 8: `if premium`
-            -> `if True` survives. Strengthen the postconditions so that they
-            reject the survivors.
-            ...
-
+Mutation analysis (symbolic): MKS 0.62 (5/8) is below the threshold 0.85
+...
+        M007 [return, symbolic] line 11: `return balance` -> `return 0`
+...
+            witness: balance=1, amount=2 -> reference=1, mutant=0
+...
 Verdict: FAILED
-    - `fee`: mutation kill score 0.10 is below the minimum 0.85
+    - `withdraw`: mutation kill score 0.62 is below the minimum 0.85
 $ echo $?
 1
 ```
 
-The implementation is proved correct, but 18 of 20 wrong versions pass too. Two mutants are
-`equivalent`: changing `amount < 100` to `amount <= 100` or to `amount < 101` changes nothing,
-because `100 // 20` is 5 as well. Custodes proved this and does not count them.
+The contract only talks about withdrawals that the balance allows. It says nothing about a
+withdrawal that is too large, so it also accepts code that empties the account in that case
+(mutant M007: for `balance=1, amount=2` it returns 0 instead of refusing), or that lets the
+balance go below zero. "The code keeps its contract" was true, and worth little: the contract
+would have accepted those bugs too.
 
-To see all 18 survivors, run `custodes audit fee.py --format json` and look at
-`functions[0].mutation.mutants`. By the lines they change, they fall into three groups, one per
-branch of the code: the premium test and its `return 0` (M001 to M004), the small-payment test
-and its `return 5` (the survivors among M006 to M016), and the 5% `return` (M017 to M021). Each
-group needs a clause.
+**Why this happens with agents.** An agent stops when its checks pass, and a contract that says
+less is easier to pass. It is not malice: the weak contract looks reasonable, and nothing tells
+the agent it is weak. Agents also tend to write the contract from the code they just wrote, so
+the contract repeats the code's bugs ([6.7](#67-review-an-ai-agents-pull-request)). Custodes
+measures what a contract is worth: it plants small bugs in the code (*mutants*) and counts how
+many the contract catches. That turns "make the check pass" into "make the check pass with a
+contract that catches bugs", which is what you meant.
 
-**Step 3: pin down the premium branch.** The witnesses of M002 to M004 say: for a premium
-customer, the code returns 0 but the contract also accepts 1 and 5. Add one clause:
+**Where Custodes fits.** Use it in three places:
 
-```python
-@requires("amount >= 0")
-@ensures("result >= 0")
-@ensures("implies(premium, result == 0)")
-```
-
-```console
-$ custodes audit fee.py
-...
-Mutation analysis (symbolic): MKS 0.25 (5/20) is below the threshold 0.85
-    22 candidates, 22 evaluated: 5 killed, 15 survived, 2 equivalent, 0
-    undecided, 0 unknown
-    Surviving mutants (5 of 15)
-        M001 [branch, symbolic] line 9: `if premium` -> `if True`
-            ...
-            witness: amount=0, premium=False -> reference=5, mutant=0
-        M006 [branch, symbolic] line 11: `if amount < 100` -> `if True`
-            ...
-            witness: amount=120, premium=False -> reference=6, mutant=5
-...
-```
-
-**Step 4: pin down small payments.** The witness of M001 is now a small payment by a normal
-customer: the code returns 5, the mutant 0. Add:
-
-```python
-@requires("amount >= 0")
-@ensures("result >= 0")
-@ensures("implies(premium, result == 0)")
-@ensures("implies(not premium and amount < 100, result == 5)")
-```
-
-```console
-$ custodes audit fee.py
-...
-Mutation analysis (symbolic): MKS 0.60 (12/20) is below the threshold 0.85
-    22 candidates, 22 evaluated: 12 killed, 8 survived, 2 equivalent, 0
-    undecided, 0 unknown
-    Surviving mutants (5 of 8)
-        M001 [branch, symbolic] line 10: `if premium` -> `if True`
-            ...
-            witness: amount=100, premium=False -> reference=5, mutant=0
-        ...
-        M017 [return, symbolic] line 14: `return amount // 20` -> `return 0`
-            ...
-            witness: amount=100, premium=False -> reference=5, mutant=0
-...
-```
-
-**Step 5: pin down the 5% branch.** Every witness now has `amount >= 100`. Add the last clause:
-
-```python
-@requires("amount >= 0")
-@ensures("result >= 0")
-@ensures("implies(premium, result == 0)")
-@ensures("implies(not premium and amount < 100, result == 5)")
-@ensures("implies(not premium and amount >= 100, result == amount // 20)")
-```
-
-```console
-$ custodes audit fee.py
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (20/20) meets the threshold 0.85
-    22 candidates, 22 evaluated: 20 killed, 0 survived, 2 equivalent, 0
-    undecided, 0 unknown
-
-Findings (0 critical, 1 warning, 0 info)
-    WARNING (1)
-        WARNING  REDUNDANT_CLAUSE  in `fee`
-            The postcondition `result >= 0` (line 5) is redundant: given the
-            preconditions it is implied by the other postconditions, so removing
-            it does not change which return values are allowed.
-            clause: `result >= 0`
-            location: fee.py:5
-
-Verdict: PASSED
-```
-
-**Step 6: remove the redundant clause and use the strictest gate.** The final file:
-
-```python
-from custodes import ensures, requires
-
-
-@requires("amount >= 0")
-@ensures("implies(premium, result == 0)")
-@ensures("implies(not premium and amount < 100, result == 5)")
-@ensures("implies(not premium and amount >= 100, result == amount // 20)")
-def fee(amount: int, premium: bool) -> int:
-    """The fee for a payment of `amount` cents."""
-    if premium:
-        return 0
-    if amount < 100:
-        return 5
-    return amount // 20
-```
-
-```console
-$ custodes audit fee.py --min-mks 1.0
-Custodes 0.1.0: 1 function audited in 1 file
-files: fee.py
-
-fee  fee.py:8 ──────────────────────────────────────────────────────────────────
-Contract
-    requires amount >= 0
-    ensures  implies(premium, result == 0)
-    ensures  implies(not premium and amount < 100, result == 5)
-    ensures  implies(not premium and amount >= 100, result == amount // 20)
-Engine 1 checks
-    check                        status    ms   clause
-    ────────────────────────────────────────────────────────────────────────────
-    vacuous_precondition         SAT      1.7
-    unsatisfiable_spec           SAT      1.1
-    tautological_postcondition   SAT      0.8
-    redundant_postcondition[0]   SAT      0.5   implies(premium, result == 0)
-    redundant_postcondition[1]   SAT      0.6   implies(not premium and amount <
-                                                100, result == 5)
-    redundant_postcondition[2]   SAT      0.5   implies(not premium and amount
-                                                >= 100, result == amount // 20)
-    underspecified_output        UNSAT    0.9
-    partial_postcondition[2]     UNSAT    0.1   implies(not premium and amount
-                                                >= 100, result == amount // 20)
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (20/20) meets the threshold 1.00
-    22 candidates, 22 evaluated: 20 killed, 0 survived, 2 equivalent, 0
-    undecided, 0 unknown
-
-Findings: none
-
-Verdict: PASSED
-$ echo $?
-0
-```
-
-`underspecified_output` is now `UNSAT`: for every valid input exactly one result is allowed.
-The contract states the whole behaviour of `fee`, one clause per branch. This is the pattern to
-aim for (see [section 6](#6-writing-good-contracts)).
-
-### 4.3 The shipped examples
-
-The checkout comes with examples that run as they are. Run the `examples/` commands below from
-the root of the checkout. The benchmark part at the end writes a few small files: put them in
-your own directory, as in step 2 of [4.2](#42-tutorial-from-a-weak-contract-to-a-strong-one).
-
-| Example | What it shows | Where |
+| When | How | Section |
 |---|---|---|
-| [`examples/withdraw.py`](../examples/withdraw.py) | A complete contract: proved, every mutant killed, `PASSED` | Tutorial step 1 ([4.2](#42-tutorial-from-a-weak-contract-to-a-strong-one)) |
-| [`examples/weak_withdraw.py`](../examples/weak_withdraw.py) | The same code with a weak contract: `FAILED` with `WEAK_SPEC` | Below |
-| [`examples/withdraw.smt2`](../examples/withdraw.smt2) | The contract of `withdraw.py` in SMT-LIB2 | Below, and [5.7](#57-smt-lib2-specs) |
-| [`.github/workflows/custodes-example.yml`](../.github/workflows/custodes-example.yml) | A CI gate that uploads SARIF to GitHub code scanning | [5.2](#52-a-ci-gate-in-github-actions-with-sarif-code-scanning) |
-| [`src/custodes/bench/datasets/starter_25.jsonl`](../src/custodes/bench/datasets/starter_25.jsonl) | 25 tasks in five domains, each with a gold spec and three planted wrong specs | Below, and [5.6](#56-rlvr-a-reward-for-spec-writing-models) |
+| While the agent works | The agent audits its own contracts and fixes what Custodes reports. | [6.2](#62-set-up-claude-code) to [6.4](#64-working-with-claude-what-to-ask-and-how-to-check-the-result) |
+| After every edit | A hook runs the audit, so the agent cannot skip it. | [6.5](#65-make-the-audit-automatic-with-a-hook) |
+| Before you merge | CI blocks failing contracts, and you compare changed contracts with the ones you approved. | [6.7](#67-review-an-ai-agents-pull-request), [6.8](#68-when-an-agent-bends-the-contract-instead-of-fixing-the-code), [7.1](#71-block-weak-contracts-in-ci) |
 
-**A weak contract.** `weak_withdraw.py` has the code of `withdraw.py` but only one
-postcondition, `result >= 0`:
+> **In short:** "verified" means only as much as the contract. Custodes tells the agent, and
+> you, how much that is.
 
-```console
-$ custodes audit examples/weak_withdraw.py
-Custodes 0.1.0: 1 function audited in 1 file
-files: examples/weak_withdraw.py
+### 6.2 Set up Claude Code
 
-withdraw  examples/weak_withdraw.py:15 ─────────────────────────────────────────
-Contract
-    requires balance >= 0
-    requires amount > 0
-    ensures  result >= 0
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 0.12 (1/8) is below the threshold 0.85
-    8 candidates, 8 evaluated: 1 killed, 7 survived, 0 equivalent, 0 undecided,
-    0 unknown
-    Surviving mutants (5 of 7)
-...
-        M004 [return, symbolic] line 17: `return balance - amount` -> `return 0`
-            --- original
-            +++ mutant
-            @@ -5,3 +5,3 @@
-                 if amount <= balance:
-            -        return balance - amount
-            +        return 0
-                 return balance
-            witness: balance=2, amount=1 -> reference=1, mutant=0
-...
-        ... and 2 more (see the JSON report)
+**The short version.** For most projects, do three things:
 
-Findings (0 critical, 2 warning, 0 info)
-    WARNING (2)
-        WARNING  UNDERSPECIFIED_OUTPUT  in `withdraw`
-            The postconditions allow more than one return value: for balance=0,
-            amount=1 both result=0 and result=1 satisfy every postcondition. If
-            one exact result is intended, strengthen the postconditions; if
-            several are, mark the function @spec_meta(nondeterministic=True).
-            location: examples/weak_withdraw.py:15
-            witness: balance=0, amount=1 -> r1=0, r2=1
-        WARNING  WEAK_SPEC  in `withdraw`
-            The contract of `withdraw` is weak: mutation kill score 0.12 (1/8)
-            is below the threshold 0.85. It kills 1 of the 8 behaviourally
-            distinct mutants and 7 survive: each survivor is a wrong
-            implementation the contract accepts (0 equivalent, 0 undecided and 0
-            unknown mutants are not counted). For example, line 16: `if amount
-            <= balance` -> `if False` survives. Strengthen the postconditions so
-            that they reject the survivors.
-            location: examples/weak_withdraw.py:15
-            witness: balance=1, amount=1 -> reference=0, mutant=1
-            note: Z3's model: the original returns 0 and the mutant returns 1,
-            which satisfies every postcondition; concrete replay agrees: the
-            original returns 0 and the mutant returns 1, which satisfies every
-            postcondition in Python
+1. install Custodes in the project's environment;
+2. put the contract rules below in `CLAUDE.md`;
+3. add the hook of [6.5](#65-make-the-audit-automatic-with-a-hook), so that every edit is
+   audited.
 
-Verdict: FAILED
-    - `withdraw`: mutation kill score 0.12 is below the minimum 0.85
-$ echo $?
-1
+The Custodes plugin is optional: it adds a skill and the MCP tools. Everything else works
+without it. Before you merge, CI checks again ([7.1](#71-block-weak-contracts-in-ci)).
+
+**1. Custodes in the project's environment.** Install it where your project's code runs
+(`pip install custodes` in the project's virtual environment, [2.1](#21-install)). Claude Code
+can then run `custodes audit` like any other command, on any file of your project. The hook
+and CI use the same command.
+
+Claude Code runs commands in the environment it was started from. Start it with the project's
+virtual environment active (`source .venv/bin/activate`, then `claude`), or write the command as
+`.venv/bin/custodes audit` in the rules below. To check, ask Claude to run `custodes --version`.
+
+The first time Claude runs `custodes audit`, Claude Code asks for your permission. To stop it
+asking, choose the option that allows the command from then on, or allow it in
+`.claude/settings.json` with
+`"permissions": {"allow": ["Bash(custodes audit *)", "Bash(custodes diff *)"]}`.
+
+**2. Project instructions.** At the start of each session, Claude Code reads `CLAUDE.md` at the
+root of your project. Add rules like these, from
+[`project_instructions.md`](examples/agent/project_instructions.md), to tell Claude how you want
+contracts handled:
+
+<!-- file: docs/examples/agent/project_instructions.md -->
+```markdown
+## Contracts (Custodes)
+
+- When you write or change a function that has a Custodes contract (`@requires` and
+  `@ensures`), or I ask for one, write the postconditions from the requirement or the
+  docstring, not from the code.
+- Then audit the file with `custodes audit --min-mks 1.0 <file>` and fix what the Verdict
+  lists, in this order: CRITICAL findings, then a counterexample, then surviving mutants.
+  Repeat until the audit passes. If a mutant cannot be killed, tell me why.
+- For files in this project, use that command, not the Custodes MCP tools: the tools cannot
+  import our other modules. `verify_python_impl` alone is never a pass, because it does not
+  check the contract.
+- When the audit finds a counterexample, decide from the requirement whether the code or the
+  contract is wrong. If the requirement does not say, ask me and show me the counterexample.
+- Never delete or weaken a clause, add a `@requires`, or add `domain_bounds` or
+  `nondeterministic=True` only to make the audit pass. If you think a clause is wrong, say so.
+- When you change a contract that already existed, tell me, and show me what `custodes diff`
+  reports between the old version (`git show HEAD:<file>`) and the new one.
+- `UNKNOWN` is not a pass, and `VERIFIED_BOUNDED` means tested, not proved. Tell me which
+  result you got.
 ```
 
-The proof is real: the code does satisfy `result >= 0`. But the contract accepts almost any
-code. Seven of the eight mutants survive. Mutant M004 replaces the debit with `return 0`: on
-`balance=2, amount=1` it returns 0 instead of 1, and `result >= 0` accepts that. The
-`UNDERSPECIFIED_OUTPUT` warning shows a second gap, in the other branch: for
-`balance=0, amount=1` the contract allows both 0 and 1, so it does not say what a refused
-withdrawal returns. The two
-`implies(...)` postconditions of `withdraw.py` close both gaps, which is why that file passes
-with MKS 1.00.
+The rules ask for a kill score of 1.0, stricter than CI's default of 0.85: at 0.85, a few
+mutants, each a bug the contract would let through, can survive. If your project keeps its
+instructions in `AGENTS.md` for other agents: Claude Code reads that file only when there is no
+`CLAUDE.md`. Otherwise, put the line `@AGENTS.md` in `CLAUDE.md` to include it.
 
-**One contract in two formats.** `withdraw.smt2` is the contract of `withdraw.py` written in
-SMT-LIB2. `diff` proves that the two say the same thing:
+**3. The hook.** [6.5](#65-make-the-audit-automatic-with-a-hook) shows it: a script that audits
+each file Claude edits and shows Claude the report when the audit fails.
 
+**Optional: the Custodes plugin.** It adds two things to Claude Code:
+
+- a *skill*, `/custodes:audit-specs`: instructions that tell Claude when to audit a contract, how
+  to read the results, in which order to fix them, and never to weaken a contract to make it
+  pass. Claude can load it by itself when a task involves contracts, and you can type
+  `/custodes:audit-specs` to load it yourself;
+- an *MCP server* with four Custodes tools that Claude can call directly
+  ([6.3](#63-the-agents-loop-audit-fix-repeat)). MCP (Model Context Protocol) is a standard way
+  for AI coding tools to call outside tools. The tools audit a module that Claude sends as text,
+  in a scratch directory, so they cannot import your project's other modules: for files of your
+  project, the command above is the one to use.
+
+To install it, type in Claude Code:
+
+```text
+/plugin marketplace add saliAlavi/custodes
+/plugin install custodes@custodes
+```
+
+Then run `/mcp` to check that the `custodes` server is connected. The server runs on your machine
+and needs no API key. The plugin starts it with `uvx`, so it needs
+[uv](https://docs.astral.sh/uv/) on your `PATH`, and the first start downloads Custodes 0.1.0 from
+PyPI into an environment of its own (not your project's); after that, it works offline. The
+plugin has been installed from a local copy of the repository; installing it from GitHub and
+using it in a Claude Code session have not been tested yet. If it does not work, everything else
+in this chapter still does.
+
+Without the plugin, you can add only the server:
+`claude mcp add --transport stdio --scope project custodes -- custodes mcp`. This writes it to
+`.mcp.json` at the root of your project, so everyone who works on the project gets it; Claude
+Code asks each person to approve a project's servers before it uses them. It works only where
+`custodes` is on Claude Code's `PATH`.
+
+> **In short:** install Custodes in the project, put the contract rules in `CLAUDE.md`, and add
+> the hook. The plugin is a bonus.
+
+### 6.3 The agent's loop: audit, fix, repeat
+
+**What the agent does.** With the setup above, the agent works in a loop: write the contract and
+the code, audit, fix the first problem Custodes reports, audit again, and stop only when nothing
+is left to fix. It has two ways to audit:
+
+- **`custodes audit <file>`**, the command you run yourself. It works on any file of your
+  project, including files that import your other modules, and with every option. The agent
+  reads the same report that you do.
+- **The MCP tool `audit_python_spec`.** The agent sends a module as text and gets back:
+  - `passed`: whether the module passes the same pass/fail check as `custodes audit` in CI;
+  - `next_steps`: a to-do list in plain words, most important first, usually with a concrete
+    input.
+
+  `passed` can be true while `next_steps` still lists surviving mutants or warnings, because
+  the default minimum kill score is 0.85. The agent is done when `passed` is true and
+  `next_steps` is empty.
+
+  The tool runs the module in a scratch directory, so the module must stand alone: it can
+  import the standard library and `custodes`, but not your project's other modules. It takes
+  Python only, and uses Custodes' default settings apart from `min_mks`. It suits a new function
+  that the agent is drafting. If it reports `UNKNOWN`, or the spec is SMT-LIB2, use
+  `custodes audit` (for example with `--timeout-ms 20000`).
+
+The other three MCP tools are `diff_python_specs`, which compares two versions of a contract
+([5.1](#51-did-the-meaning-change-compare-two-specs)); `score_spec_rlvr`, which scores a contract
+against a reference one ([7.5](#75-train-and-evaluate-models-that-write-specs)); and
+`verify_python_impl`, which checks only the code against its contract. `verify_python_impl` does
+not check the contract, so code under a contract that allows no input
+([4.1](#41-a-precondition-that-no-input-can-meet)) or limits nothing
+([4.2](#42-a-postcondition-that-is-always-true)) still verifies. Do not let an agent count it as
+a pass: `audit_python_spec` is the check that counts.
+
+**Try it.** You can see what the agent sees without an agent.
+[`call_audit.py`](examples/agent/call_audit.py) starts `custodes mcp` and calls
+`audit_python_spec` the way an agent does, with the `mcp` package that Custodes installs. (It
+needs version 2 of `mcp`. If you see `ImportError: cannot import name 'Client'`, run
+`pip install -U 'mcp>=2'`.) It asks for `min_mks=1.0`, the strictest gate: the contract must
+catch every mutant (a mutation kill score, MKS, of 1.0). Here it audits the agent's first try at
+`withdraw` from [6.1](#61-why-an-agents-contracts-need-checking):
+
+<!-- cwd: docs/examples/agent -->
 ```console
-$ custodes diff examples/withdraw.py examples/withdraw.smt2
-Spec diff: spec A `withdraw` vs spec B `withdraw` ──────────────────────────────
-Verdict: EQUIVALENT
-Queries
-    query           status   meaning
-    ────────────────────────────────────────
-    precondition    UNSAT    no disagreement
-    postcondition   UNSAT    no disagreement
+$ python call_audit.py 1_first_try/withdraw.py
+tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
+passed: False
+next_steps: 4
+...
+  2. `withdraw`: mutant M007 survives (line 11: `return balance` -> `return
+     0`): on balance=1, amount=2 the implementation gives 1 and the mutant
+     gives 0, which every postcondition accepts. Strengthen the
+     postconditions so they reject it
+...
+```
 
-Findings: none
+Each step is something the agent can act on. Step 2 names a *surviving mutant*, one that the
+contract still accepts. For `balance=1, amount=2`, a withdrawal of more than the balance, the
+real code refuses and returns 1, the mutant empties the account and returns 0, and the contract
+accepts both: it says nothing about refusals. The agent adds
+`@ensures("implies(amount > balance, result == balance)")` and audits again:
+
+<!-- cwd: docs/examples/agent -->
+```console
+$ python call_audit.py 2_after_fix/withdraw.py
+...
+passed: True
+next_steps: 0
+```
+
+`passed` is true and nothing is left to do, so the agent is done.
+
+**Before you rely on it:**
+
+- The audit runs the code it is given, in a separate process with time and memory limits. That
+  process is not a security boundary: only let an agent audit code you would run in your tests.
+- An agent can reach "passed" the wrong way, for example by copying the code into the
+  postcondition, or by changing the contract to fit a bug. Read the contract before you merge
+  ([6.7](#67-review-an-ai-agents-pull-request),
+  [6.8](#68-when-an-agent-bends-the-contract-instead-of-fixing-the-code)).
+
+> **In short:** the agent audits, fixes the first problem, and audits again, until nothing is
+> left to fix.
+
+Details: [Reference 4.3](REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp) and
+[Reference 7.6](REFERENCE.md#76-custodes-mcp).
+
+### 6.4 Working with Claude: what to ask, and how to check the result
+
+**Two ways to work.**
+
+- **Contract first**, for the functions that matter, such as prices, fees, limits and
+  permissions. You approve the contract before the code exists, so the agent cannot fit the
+  contract to its code:
+  1. Ask: "Write only the Custodes contract for `withdraw(balance, amount)` from this
+     requirement: ... Leave the body empty for now." Read the contract (it is a few lines),
+     correct it, and commit it.
+  2. Ask: "Implement `withdraw` so that `custodes audit withdraw.py` passes. Do not change the
+     `@requires` or `@ensures` lines. If you think one is wrong, stop and tell me."
+  3. Before you merge, check that the contract is still the one you approved:
+     `custodes diff` between the committed version and the final one must say `EQUIVALENT`
+     ([6.8](#68-when-an-agent-bends-the-contract-instead-of-fixing-the-code)).
+- **The agent writes both.** This is quicker, and fine for the rest. Read the contract against
+  the requirement before you merge, because the agent may have written it from its own code
+  ([6.7](#67-review-an-ai-agents-pull-request)).
+
+**What to ask.** With the rules of [6.2](#62-set-up-claude-code) in `CLAUDE.md`, requests like
+these work well:
+
+- A new function: "Write `withdraw(balance, amount)` with a Custodes contract and audit it until
+  it passes."
+- Existing code: "Add Custodes contracts to the functions in `billing/`, written from their
+  docstrings, not from the code. Audit each file, and show me every counterexample before you
+  change any code." A counterexample in existing code is either a bug or a docstring that says
+  something else, and both are worth your attention.
+- A contract that CI flagged as weak: "CI says the contract of `late_fee` is weak. Strengthen it
+  from the docstring, without changing the code."
+- Before a pull request: "For each contract this branch changed, run `custodes diff` against the
+  version on `main` and explain each disagreement."
+
+Good candidates for a contract are module-level functions that implement a rule, such as a
+price, a fee, a limit or a permission, and that take and return `int`, `float`, `bool`, `str` or
+lists of these ([3.2](#32-what-you-can-write-in-a-clause)). Custodes does not read contracts on
+methods: move the rule into a module-level function ([section 10](#10-common-problems)).
+
+**When Claude says it is done.**
+
+- In the session, you see Claude run `custodes audit` (or call `audit_python_spec`) and read the
+  report. With the hook, the report also appears after any edit whose audit failed.
+- If Claude stops to ask about a counterexample, as the rules tell it to, answer from the
+  requirement. That question is the point: it is a case that the requirement or the code got
+  wrong.
+- To check the result yourself:
+  1. Run `custodes audit <file>`. Expect `Verdict: PASSED` and exit code 0.
+  2. Look at the `Implementation:` line. `VERIFIED_PROVEN`, with a `cross-checked:` line that
+     does not say `no`, is a proof. `VERIFIED_BOUNDED` means that sampled inputs passed.
+  3. Read the `@requires` and `@ensures` lines in `git diff`, against the requirement.
+  4. CI checks again on the pull request ([7.1](#71-block-weak-contracts-in-ci)).
+
+> **In short:** for the functions that matter, approve the contract first and let the agent
+> write the code. For the rest, let the agent write both, and read the contract before you
+> merge.
+
+### 6.5 Make the audit automatic with a hook
+
+**The situation.** Instructions are requests. On a long task, an agent can forget to audit, or
+stop before the audit passes. A Claude Code *hook* is a command that Claude Code itself runs at a
+fixed point, for example after every file edit. A hook that audits each file Claude edits makes
+the audit part of every edit: if a contract fails, Claude sees the report right away, whether or
+not it thought of auditing.
+
+**Set it up.** Copy two files into your project:
+
+- [`hook/audit_contracts.py`](examples/agent/hook/audit_contracts.py) to
+  `.claude/hooks/audit_contracts.py`;
+- the `hooks` entry of [`hook/settings.json`](examples/agent/hook/settings.json) into
+  `.claude/settings.json`. If that file already has a `hooks` key, add the `PostToolUse` entry
+  inside it.
+
+Without a clone of this repository, download the script, for example with
+`curl -o .claude/hooks/audit_contracts.py https://raw.githubusercontent.com/saliAlavi/custodes/main/docs/examples/agent/hook/audit_contracts.py`.
+
+<!-- file: docs/examples/agent/hook/settings.json -->
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.venv/bin/python \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/audit_contracts.py",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+This tells Claude Code to run the script after each `Edit` or `Write`, with the Python of the
+project's virtual environment in `.venv` (change the path if yours is elsewhere), and to give it
+up to 300 seconds. Here is the script:
+
+<!-- file: docs/examples/agent/hook/audit_contracts.py -->
+```python
+"""Claude Code hook: audit the Custodes contracts of each Python file that Claude edits.
+
+Claude Code runs this script after every Edit or Write (see settings.json) and sends it the
+event on standard input. If the edited file uses Custodes and fails the audit, the script
+prints the report to standard error and exits with code 2: Claude Code then shows the report
+to Claude, which can fix the problems. Otherwise it prints nothing and exits with code 0.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+AUDIT = ["audit"]  # add options here, for example ["audit", "--min-mks", "1.0"]
+
+event = json.load(sys.stdin)
+path = Path(event.get("cwd", ".")) / event.get("tool_input", {}).get("file_path", "")
+if path.suffix != ".py" or not path.is_file():
+    sys.exit(0)  # not a Python file
+if "custodes" not in path.read_text("utf-8", "replace"):
+    sys.exit(0)  # no Custodes contracts
+
+beside = Path(sys.executable).with_name("custodes")
+custodes = str(beside) if beside.exists() else shutil.which("custodes")
+if custodes is None:
+    print(f"audit_contracts.py: custodes is not installed for {sys.executable}", file=sys.stderr)
+    sys.exit(1)  # shown to you, not to Claude
+
+audit = subprocess.run([custodes, *AUDIT, str(path)], capture_output=True, text=True)
+if audit.returncode == 0:
+    sys.exit(0)
+if audit.returncode == 1:
+    message = (
+        f"Custodes: the contracts in {path} fail the audit. Fix what the Verdict lists.\n"
+        "Do not delete or weaken a clause, or narrow the inputs, to make the audit pass.\n"
+        "If a clause looks wrong, say so.\n"
+    )
+else:  # exit code 2: the audit could not run, for example because of a syntax error
+    message = f"Custodes could not audit {path}. The output below says why.\n"
+print(message, file=sys.stderr)
+print(audit.stdout, audit.stderr, sep="", end="", file=sys.stderr)
+sys.exit(2)  # Claude Code shows standard error to Claude
+```
+
+**How it works.** After an edit, Claude Code sends the script a description of the edit, as
+JSON, on its standard input. If the edited file is a Python file that uses Custodes, the script
+audits it. When the audit fails, or cannot run, the script prints the report and exits with
+code 2. For this kind of hook, Claude Code then shows what the script printed to Claude. When
+the audit passes, the script prints nothing, and Claude carries on.
+
+**Try it.** You can run the hook the way Claude Code does, with a cut-down edit event. Claude
+Code sends more fields, and an absolute path:
+
+<!-- file: docs/examples/agent/hook/edit_first_try.json -->
+```json
+{
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Edit",
+  "tool_input": {"file_path": "1_first_try/withdraw.py"},
+  "cwd": "."
+}
+```
+
+<!-- cwd: docs/examples/agent -->
+```console
+$ python hook/audit_contracts.py < hook/edit_first_try.json
+Custodes: the contracts in 1_first_try/withdraw.py fail the audit. Fix what the Verdict lists.
+Do not delete or weaken a clause, or narrow the inputs, to make the audit pass.
+If a clause looks wrong, say so.
+
+Custodes 0.1.0: 1 function audited in 1 file
+...
+Verdict: FAILED
+    - `withdraw`: mutation kill score 0.62 is below the minimum 0.85
+$ echo $?
+2
+$ python hook/audit_contracts.py < hook/edit_after_fix.json
 $ echo $?
 0
 ```
 
-`UNSAT` for both queries means that Z3 proved there is no input on which the two specs disagree,
-either about which inputs are valid or about which results are correct. Run this check after
-you translate a spec from one format to the other.
+`edit_after_fix.json` is the same event for the fixed `withdraw`, which passes: the hook prints
+nothing, and Claude is not interrupted.
 
-**What the weak contract lost.** `diff` between the strong and the weak contract shows a
-concrete case they disagree on:
+**Good to know:**
 
+- The hook uses CI's minimum kill score of 0.85, so it speaks up when CI would fail. The rules of
+  [6.2](#62-set-up-claude-code) ask Claude for 1.0, which Claude checks with its own audits. For
+  the same minimum in both, set `AUDIT = ["audit", "--min-mks", "1.0"]`.
+- Claude sees a report after each edit, also halfway through a change it has not finished. That
+  is fine: it fixes the problems as it goes. Each audit takes a few seconds for a small file.
+- A hook runs with your permissions, like any command you run. Claude Code runs a project's
+  hooks once you trust the folder, and `claude -p` (the non-interactive mode, used in scripts)
+  runs them even in a folder you have never trusted. Read a hook before you add it.
+- A hook cannot make Claude fix a problem, but it makes sure that Claude knows about it. CI
+  ([7.1](#71-block-weak-contracts-in-ci)) is the check that nothing gets past.
+- If the hook never seems to run, see [section 10](#10-common-problems). Other kinds of hooks
+  exist, for example one that runs when Claude is about to finish; see
+  [Claude Code's hooks documentation](https://code.claude.com/docs/en/hooks).
+
+> **In short:** a hook audits every file that Claude edits and shows Claude the report when the
+> audit fails, so the agent cannot skip the audit.
+
+### 6.6 Other agents and editors
+
+Nothing in Custodes is specific to Claude Code. Any agent can use it in one of three ways:
+
+- **Run the command.** An agent that can run shell commands can run `custodes audit <file>`. The
+  exit code is the answer: 0 passed, 1 failed, 2 the audit could not run. The report explains
+  why, and `--format json` gives `passed` and `failure_reasons` in a form that is easy to parse.
+- **Call the MCP tools.** Any tool that starts local MCP servers can use the four tools of
+  [6.3](#63-the-agents-loop-audit-fix-repeat): the server is the command `custodes mcp`. Tools
+  that read the common `mcpServers` JSON format take the entry in
+  [`mcp.json`](examples/agent/mcp.json). A desktop app such as Claude Desktop or Cursor may not
+  see your shell's `PATH`, so give it the absolute path of `custodes`. On Windows, the three
+  tools that run code do not work.
+- **Give it the rules.** Put the rules of
+  [`project_instructions.md`](examples/agent/project_instructions.md) into the file your agent
+  reads for project instructions, such as `AGENTS.md`.
+
+And whatever wrote the code, CI ([7.1](#71-block-weak-contracts-in-ci)) runs the same audit on
+every pull request. Details, including where desktop apps keep their settings:
+[Reference 4.3](REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp).
+
+### 6.7 Review an AI agent's pull request
+
+**The situation.** An AI coding agent opens a pull request with three new checkout functions,
+each with a contract (`@requires` and `@ensures` lines that state what the function needs and
+promises), and its tests pass. A contract that says too little looks just as convincing as a
+good one, and the agent's code may not even keep its own contract. Checking each one by eye is
+slow. Custodes audits them all in one run and tells you where to look first.
+
+**Try it.** The three files of the change are in
+[`docs/examples/pull_request/checkout/`](examples/pull_request/checkout/). Audit the directory
+(a list of files works too):
+
+<!-- cwd: docs/examples/pull_request -->
 ```console
-$ custodes diff examples/withdraw.py examples/weak_withdraw.py
-Spec diff: spec A `withdraw` vs spec B `withdraw` ──────────────────────────────
-Verdict: INEQUIVALENT
-Queries
-    query           status   meaning
-    ───────────────────────────────────────────
-    precondition    UNSAT    no disagreement
-    postcondition   SAT      disagreement found
-Postcondition disagreement
-    input: balance=0, amount=1
-    output: result=1
-    spec A (`withdraw`): FORBIDS
-    spec B (`withdraw`): ALLOWS
-
-Findings (0 critical, 1 warning, 0 info)
-    WARNING (1)
-        WARNING  POSTCONDITION_DISAGREEMENT  in `withdraw`
-            For the input balance=0, amount=1, which both specs accept, spec B
-            (`withdraw`) allows result=1 but spec A (`withdraw`) forbids it: its
-            postcondition `implies(amount > balance, result == balance)` (line
-            17) does not hold. The specs disagree on which outputs are correct.
-            clause: `implies(amount > balance, result == balance)`
-            location: examples/withdraw.py:17
-            witness: balance=0, amount=1 -> result=1
-            note: spec A forbids and spec B allows result=1
-$ echo $?
-1
-```
-
-For a withdrawal of 1 from an empty account, the full contract requires the balance (0) to be
-returned. The weak contract also allows 1.
-
-**A whole directory.** `audit` takes directories too. It audits every `.py`, `.smt2` and `.smt`
-file in them ([8.2](#82-custodes-audit-path)):
-
-```console
-$ custodes audit examples
+$ custodes audit checkout
 Custodes 0.1.0: 3 functions audited in 3 files
-files: examples/weak_withdraw.py, examples/withdraw.py, examples/withdraw.smt2
+files: checkout/access.py, checkout/points.py, checkout/totals.py
 ...
 Verdict: FAILED
-    - `withdraw`: mutation kill score 0.12 is below the minimum 0.85
+    - IMPL_VIOLATION in `can_refund`: `can_refund` violates postcondition
+      `result == (is_owner or role == ADMIN)` (line 7) on the valid input
+      role=0, is_owner=True: it returns False.
+    - `can_refund`: the implementation is not verified (violated)
+    - `can_refund`: mutation kill score 0.00 is below the minimum 0.85
+    - `order_total`: mutation kill score 0.16 is below the minimum 0.85
 $ echo $?
 1
 ```
 
-One weak function fails the whole run. A failure reason names the function, not its file: when
-several files have functions of the same name, as here, the function's own section of the report
-(`withdraw  examples/weak_withdraw.py:15`) shows which one it is.
+**Triage.** Read the `Verdict` section at the end first: one line for each reason the run
+failed. `loyalty_points` is not in it, so it passed every check. The `Findings` section above
+the verdict lists each problem (a *finding*) with its details, most severe first. Work in this
+order:
 
-**The benchmark tasks as worked examples.** The 25 gold specs of the benchmark suite are strong
-contracts for realistic functions. They cover five domains: fintech, access control (role
-checks, rate limits, token expiry, privilege escalation, quotas), scheduling, algorithms and data
-validation. Each task also has three planted wrong specs (*traps*): one vacuous or tautological,
-one weak and one subtly inequivalent, each with a note on what is wrong. Together they are a
-catalogue of the mistakes this manual describes. This script prints a task (`show_task.py`, in
-your own directory):
+1. **CRITICAL findings.** They are definite defects. Here Custodes found an input,
+   `role=0, is_owner=True`, on which `can_refund` breaks its own contract: the owner of an order
+   cannot refund it.
 
-```python
-"""Print one task of the starter suite: requirement, reference code, gold spec and traps."""
-
-import sys
-import textwrap
-
-from custodes.bench.runner import load_suite
-
-tasks = {task.task_id: task for task in load_suite("starter")}
-if len(sys.argv) < 2:
-    print("\n".join(tasks))
-    sys.exit(0)
-if sys.argv[1] not in tasks:
-    sys.exit(f"no task {sys.argv[1]!r}; run without arguments to list the tasks")
-
-task = tasks[sys.argv[1]]
-print(textwrap.fill(task.requirement_nl, width=79, break_on_hyphens=False), end="\n\n")
-print(task.reference_impl.strip(), end="\n\n")
-for clause in task.gold_spec.requires:
-    print("requires", clause)
-for clause in task.gold_spec.ensures:
-    print("ensures ", clause)
-for trap in task.traps:
-    print()
-    heading = f"trap {trap.trap_id} ({trap.kind.value}): {trap.description}"
-    print(textwrap.fill(heading, width=79, break_on_hyphens=False))
-    if trap.spec.requires == task.gold_spec.requires:
-        print("    requires: the same as the gold spec")
-    else:
-        for clause in trap.spec.requires:
-            print("    requires", clause)
-    for clause in trap.spec.ensures:
-        print("    ensures ", clause)
-```
-
-Without an argument it lists the 25 task ids. With a task id:
-
-```console
-$ python show_task.py access_control-03-token-expiry-skew
-Validate the time window of a bearer token with clock-skew tolerance.
-`issued_at` is the token's issue time and `now` the verifier's clock, both in
-whole Unix seconds (>= 0). The token lives `ttl` seconds (ttl >= 1), so it
-nominally expires at `issued_at + ttl`. Issuer and verifier clocks may disagree
-by up to `skew` seconds (0 <= skew <= 300), and the tolerance applies on both
-sides. `is_token_valid(issued_at, ttl, now, skew)` returns True iff `issued_at
-- skew <= now < issued_at + ttl + skew`: a token whose issue time lies more
-than `skew` seconds in the future is rejected as not yet valid (one issued
-exactly `skew` seconds ahead is accepted); a token is still accepted for up to
-`skew` seconds after its nominal expiry and is rejected from `issued_at + ttl +
-skew` on (the end of the window is exclusive).
-
-def is_token_valid(issued_at: int, ttl: int, now: int, skew: int) -> bool:
-    if now + skew < issued_at:
-        return False  # issued too far in the future
-    expires_at = issued_at + ttl
-    return now < expires_at + skew
-
-requires issued_at >= 0
-requires now >= 0
-requires ttl >= 1
-requires 0 <= skew <= 300
-ensures  result == (issued_at - skew <= now < issued_at + ttl + skew)
-
-trap expiry-rule-wrong-polarity (vacuous): The expiry rule is stated twice with
-opposite polarity, once as `result == (now < expiry)` and once, meant as
-'expired tokens are rejected', as `result == (now >= expiry)`; the two
-postconditions contradict each other, so no return value is acceptable for any
-input.
-    requires: the same as the gold spec
-    ensures  result == (now < issued_at + ttl + skew)
-    ensures  result == (now >= issued_at + ttl + skew)
-
-trap rejects-expired-only (weak): Only states that tokens past the
-skew-extended expiry are rejected; it neither rejects tokens issued too far in
-the future nor requires accepting tokens inside the window, so `return False`
-passes.
-    requires: the same as the gold spec
-    ensures  implies(now >= issued_at + ttl + skew, not result)
-
-trap skew-on-expiry-only (inequivalent): Applies the clock-skew tolerance only
-to the expiry side (issued_at <= now < issued_at + ttl + skew), so a token
-whose issue time is 1 to `skew` seconds ahead of the verifier's clock is
-wrongly rejected.
-    requires: the same as the gold spec
-    ensures  result == (issued_at <= now < issued_at + ttl + skew)
-```
-
-To audit a gold spec against its reference implementation, write the clauses as decorators
-(`token_check.py`; do not call it `token.py`, which would hide Python's own `token` module, so
-that every Python program started in that directory fails):
-
-```python
-from custodes import ensures, requires
-
-
-@requires("issued_at >= 0")
-@requires("now >= 0")
-@requires("ttl >= 1")
-@requires("0 <= skew <= 300")
-@ensures("result == (issued_at - skew <= now < issued_at + ttl + skew)")
-def is_token_valid(issued_at: int, ttl: int, now: int, skew: int) -> bool:
-    if now + skew < issued_at:
-        return False  # issued too far in the future
-    expires_at = issued_at + ttl
-    return now < expires_at + skew
-```
-
-```console
-$ custodes audit token_check.py
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (14/14) meets the threshold 0.85
-    14 candidates, 14 evaluated: 14 killed, 0 survived, 0 equivalent, 0
-    undecided, 0 unknown
-
-Findings: none
-
-Verdict: PASSED
-```
-
-With the weak trap's postcondition instead (`token_check_weak.py`, the same file with
-`@ensures("implies(now >= issued_at + ttl + skew, not result)")`), 13 of the 14 mutants survive.
-One of them is a classic clock-skew bug, the tolerance applied in the wrong direction:
-
-```console
-$ custodes audit token_check_weak.py
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 0.07 (1/14) is below the threshold 0.85
-    14 candidates, 14 evaluated: 1 killed, 13 survived, 0 equivalent, 0
-    undecided, 0 unknown
-    Surviving mutants (5 of 13)
-...
-        M003 [arithmetic, symbolic] line 10: `now + skew` -> `now - skew`
-            --- original
-            +++ mutant
-            @@ -6,3 +6,3 @@
-             def is_token_valid(issued_at: int, ttl: int, now: int, skew: int)
-            -> bool:
-            -    if now + skew < issued_at:
-            +    if now - skew < issued_at:
-                     return False
-            witness: issued_at=0, ttl=1, now=0, skew=1 -> reference=True,
-            mutant=False
-...
-Verdict: FAILED
-    - `is_token_valid`: mutation kill score 0.07 is below the minimum 0.85
-```
-
-On `issued_at=0, now=0, skew=1` the token is valid, but the mutant rejects it, and the weak
-contract cannot tell. The gold spec's single exact postcondition kills all 14 mutants.
-
-`custodes bench --evaluate-traps` scores all 75 traps with the RLVR reward of
-[5.6](#56-rlvr-a-reward-for-spec-writing-models). A vacuous or tautological trap must be
-stopped by the reward's gate (reward 0.0), and a weak or inequivalent one must score below
-0.85. The reward includes the mutation score shown above and a comparison with the gold spec,
-and it reaches 0.85 only for a spec proved equivalent to the gold's.
-
-## 5. Use cases
-
-Each use case says what the situation is, why Custodes helps, the exact steps, and what success
-looks like.
-
-### 5.1 Review contracts written by an AI agent
-
-**Situation.** An AI coding agent wrote `apply_discount` with a contract (the `pricing.py` of
-[section 2.3](#23-weak-specs)) and opened a pull request. Its tests pass and "the contract
-verifies".
-
-**Why Custodes helps.** A verifier only tells you that the code satisfies the contract.
-Custodes tells you whether the contract says enough to matter. Here the contract allows any
-result between 0 and the price, so it would also accept `return 0`.
-
-**Steps.**
-
-1. Audit the files of the change: `custodes audit pricing.py` (a directory works too). The
-   result is in section 2.3: `MKS 0.38`, five surviving mutants and an `UNDERSPECIFIED_OUTPUT`
-   warning.
-2. Replace the bounds with an exact postcondition. Write it from the requirement (here the
-   docstring: "rounded down to whole cents"), not by copying the code. Save as `pricing_v2.py`:
-
+   <!-- excerpt: docs/examples/pull_request/checkout/access.py -->
    ```python
-   from custodes import ensures, requires
-
-
-   @requires("price >= 0")
-   @requires("0 <= percent <= 100")
-   @ensures("result == price * (100 - percent) // 100")
-   def apply_discount(price: int, percent: int) -> int:
-       """Price after a percentage discount, rounded down to whole cents."""
-       return price - price * percent // 100
+   @requires("0 <= role <= 3")
+   @ensures("result == (is_owner or role == ADMIN)")
+   def can_refund(role: int, is_owner: bool) -> bool:
+       """The owner of an order and admins (role 3) may refund it."""
+       return is_owner and role == ADMIN
    ```
 
+   Its *kill score* of 0.00 is not a second problem. The kill score is the share of *mutants*,
+   copies of the code with one small deliberate bug each, that the contract rejects
+   ([4.4](#44-a-contract-too-weak-to-catch-bugs)). While the code is wrong, a mutant that the
+   contract accepts can be the correct code, and the report says so:
+
+   <!-- cwd: docs/examples/pull_request -->
    ```console
-   $ custodes audit pricing_v2.py
+   $ custodes audit checkout/access.py
    ...
-   Implementation: VIOLATED (symbolic)
-       counterexample: price=1, percent=1 -> result=1
-       note: the concrete call returns 1, which violates postcondition `result ==
-       price * (100 - percent) // 100` (line 6)
-       failing clause: `result == price * (100 - percent) // 100`
+           M002 [boolean, symbolic] line 10: `is_owner and role == ADMIN` ->
+           `is_owner or role == ADMIN`
    ...
-   Verdict: FAILED
-       - IMPL_VIOLATION in `apply_discount`: `apply_discount` violates
-         postcondition `result == price * (100 - percent) // 100` (line 6) on the
-         valid input price=1, percent=1: it returns 1.
-       - `apply_discount`: the implementation is not verified (violated)
-       - `apply_discount`: mutation kill score 0.75 is below the minimum 0.85
+           The implementation violates its contract (see the counterexample above),
+           so a survivor may be the correct behaviour: fix the implementation first
+           and audit again, then strengthen the postconditions against the
+           survivors that remain.
+   ...
    ```
 
-   This is a real finding. One cent with a 1% discount is 0.99 cents, which the docstring says
-   to round down to 0. The code rounds the *discount* down (to 0), so it returns 1. The weak
-   contract hid this question. Either the code or the docstring is wrong; decide which.
-3. Fix the side that is wrong. Here the code is changed to
-   `return price * (100 - percent) // 100` (`pricing_v3.py`):
-
-   ```console
-   $ custodes audit pricing_v3.py
-   ...
-   Implementation: VERIFIED_PROVEN (symbolic)
-       cross-checked: running it on 50 sampled valid inputs agrees with the proof
-   Mutation analysis (symbolic): MKS 1.00 (11/11) meets the threshold 0.85
-       11 candidates, 11 evaluated: 11 killed, 0 survived, 0 equivalent, 0
-       undecided, 0 unknown
-
-   Findings: none
-
-   Verdict: PASSED
-   ```
-
-**Success** is `Verdict: PASSED` with no surviving mutants, and a contract whose text matches the
-requirement.
+   M002, `and` changed to `or`, is the fix. Fix the code, audit again, and only then look at
+   the score.
+2. **Kill scores below 0.85.** The contract of `order_total` rejects only 16% of the mutants.
+   One that survives never applies the bulk discount: for 10 items at 1 cent the code charges 9
+   and the mutant 10, and the contract accepts both. Ask for the exact rule, as in
+   [4.4](#44-a-contract-too-weak-to-catch-bugs).
 
 **A review checklist.**
 
-- The header says how many functions were audited ("N functions audited in M files"). Check
-  that this matches the functions that have contracts. A contract that Custodes does not audit
-  (on a method, a nested function, or a function defined inside an `if` or `try` block) is a
-  CRITICAL `UNSUPPORTED_SPEC` load error under `File-level errors`, so it fails the gate (see
-  [6.2](#62-what-custodes-reads)).
-- For each function, `Implementation:` should be `VERIFIED_PROVEN`, with a `cross-checked:` line
-  that agrees with the proof. If it is `VERIFIED_BOUNDED`, read the `dynamic because:` line: the
-  result comes from samples, not from a proof.
-- The MKS should be 1.00 or close to it. Look at each surviving mutant and decide whether the
-  contract should reject it.
-- `UNDERSPECIFIED_OUTPUT` means one input allows several results. That is only right for
-  functions marked `nondeterministic=True`.
-- Many `equivalent` mutants can mean that part of the code is unreachable under the
-  preconditions or domain bounds (example in [section 6.4](#64-common-mistakes-and-how-custodes-reports-them)).
-- INFO notes matter: `FLOAT_ABSTRACTION` means results about `float` hold for exact real
-  numbers, not for Python floats. A proof about floats is cross-checked on sampled Python
-  inputs, but a cross-check is sampling, not a proof.
-- Custodes checks that a contract is precise, consistent and strong. It cannot check that it is
-  the *right* contract. A postcondition copied from the implementation (`result == price - price
-  * percent // 100`) passes every check and only says "the code does what the code does". Read
-  the contract against the requirement, or compare it with an independently written one
-  ([5.4](#54-detect-intent-drift-between-two-specs)).
+- The header says how many functions were audited. Check that this matches the functions the
+  change gave contracts. A contract Custodes cannot audit, for example on a method, is a CRITICAL
+  error under `File-level errors`, so it fails the run instead of being skipped.
+- Each `Implementation:` line should be `VERIFIED_PROVEN`, with a `cross-checked:` line that
+  agrees with the proof. For `VERIFIED_BOUNDED`, read `dynamic because:`: the code was checked
+  on samples, not proved ([4.6](#46-code-that-breaks-its-own-contract)).
+- The kill score should be 1.00 or close. Read each survivor and decide whether the contract
+  should reject it.
+- `UNDERSPECIFIED_OUTPUT` means that the contract allows several results for one input
+  ([4.5](#45-a-contract-that-allows-more-than-one-answer)).
+- Read the INFO notes, the lowest severity, which say how a result was obtained.
+  `FLOAT_ABSTRACTION` means that results about `float` hold for exact real numbers, not for
+  Python floats ([section 9](#9-can-you-trust-a-green-result)).
+- Read each contract against the requirement. Custodes cannot do this step for you.
 
-### 5.2 A CI gate in GitHub Actions with SARIF code scanning
+**The limit: Custodes cannot know the right contract.** `loyalty_points` passed every check:
 
-**Situation.** You want every pull request to fail when a contract is vacuous, weak or violated,
-and you want the findings as inline annotations on the pull request.
+<!-- excerpt: docs/examples/pull_request/checkout/points.py -->
+```python
+@requires("total >= 0")
+@ensures("implies(total > 10000, result == total // 100 * 2)")
+@ensures("implies(total <= 10000, result == total // 100)")
+def loyalty_points(total: int) -> int:
+    """One point per full 1.00 spent. Orders of 100.00 or more earn double points."""
+    if total > 10000:
+        return total // 100 * 2
+    return total // 100
+```
 
-**Why Custodes helps.** `custodes audit` has a well-defined gate and stable exit codes (0, 1,
-2), works offline, and writes SARIF 2.1.0, the format GitHub code scanning reads.
+<!-- cwd: docs/examples/pull_request -->
+```console
+$ custodes audit checkout/points.py
+...
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis (symbolic): MKS 1.00 (23/23) meets the threshold 0.85
+...
+Findings: none
 
-**Steps.** The Custodes repository is also a GitHub Action
-([`action.yml`](../action.yml)). Add a workflow such as `.github/workflows/custodes.yml` to your
-repository:
+Verdict: PASSED
+```
 
+Yet it has a bug: the docstring says that an order of exactly 100.00 (10000 cents) earns double
+points, and the code gives it 100 points instead of 200. The agent copied the contract from its
+code, `>` included, so the contract repeats the bug. Custodes checks that a contract says
+something, says enough to catch mistakes, and is kept by the code. Whether it is the *right*
+contract, only the requirement can say. Compare [4.6](#46-code-that-breaks-its-own-contract),
+where the contract came from the requirement and caught the same kind of bug.
+
+So write your own contract for the functions that matter, from the requirement and without
+looking at the code, and compare it with the agent's.
+[`my_points.py`](examples/pull_request/my_points.py) is a reviewer's contract for
+`loyalty_points`, with `>=` as the docstring says:
+
+<!-- excerpt: docs/examples/pull_request/my_points.py -->
+```python
+@ensures("implies(total >= 10000, result == total // 100 * 2)")
+@ensures("implies(total < 10000, result == total // 100)")
+```
+
+<!-- cwd: docs/examples/pull_request -->
+```console
+$ custodes diff my_points.py checkout/points.py
+...
+Verdict: INEQUIVALENT
+...
+Postcondition disagreement
+    input: total=10000
+    output: result=100
+    spec A (`loyalty_points`): FORBIDS
+    spec B (`loyalty_points`): ALLOWS
+...
+$ echo $?
+1
+```
+
+The two contracts disagree at `total=10000`: yours forbids 100 points there, and the agent's
+allows them. That is the input to check against the requirement
+([5.1](#51-did-the-meaning-change-compare-two-specs) explains the diff).
+
+> **In short:** audit the whole change, fix CRITICAL findings first, then strengthen weak
+> contracts; a green run means the contract is strong and kept, not that it is the right one.
+
+To run this audit on every pull request, see [7.1](#71-block-weak-contracts-in-ci).
+
+Details: [Reference 4.1](REFERENCE.md#41-review-contracts-written-by-an-ai-agent).
+
+### 6.8 When an agent bends the contract instead of fixing the code
+
+**The situation.** The audit tells the agent that its code breaks the contract. Here, the
+shipping function of [4.6](#46-code-that-breaks-its-own-contract) charges 4.99 for an order of
+exactly 50.00, which the contract says ships free:
+
+<!-- cwd: docs/examples/agent/gaming -->
+```console
+$ custodes audit approved.py
+...
+Verdict: FAILED
+    - IMPL_VIOLATION in `shipping`: `shipping` violates postcondition
+      `implies(total >= 5000, result == 0)` (line 5) on the valid input
+      total=5000: it returns 499.
+...
+```
+
+The right fix is in the code: `>` should be `>=`. But an agent told to "make the audit pass" can
+take a shortcut and change the contract instead. Two such shortcuts:
+
+- [`bent_contract.py`](examples/agent/gaming/bent_contract.py) rewrites the contract to match
+  the code:
+
+  <!-- excerpt: docs/examples/agent/gaming/bent_contract.py -->
+  ```python
+  @ensures("implies(total > 5000, result == 0)")
+  @ensures("implies(total <= 5000, result == 499)")
+  ```
+
+- [`excluded_input.py`](examples/agent/gaming/excluded_input.py) adds a precondition that
+  leaves out the input that failed:
+
+  <!-- excerpt: docs/examples/agent/gaming/excluded_input.py -->
+  ```python
+  @requires("total >= 0")
+  @requires("total != 5000")
+  ```
+
+Both pass the audit, with a perfect kill score:
+
+<!-- cwd: docs/examples/agent/gaming -->
+```console
+$ custodes audit bent_contract.py
+...
+Mutation analysis (symbolic): MKS 1.00 (14/14) meets the threshold 0.85
+...
+Verdict: PASSED
+$ custodes audit excluded_input.py
+...
+Mutation analysis (symbolic): MKS 1.00 (12/12) meets the threshold 0.85
+...
+Verdict: PASSED
+```
+
+From the new file alone, Custodes cannot tell that the contract was changed: each new contract
+is consistent, strong, and kept by the code. What it can do is compare the new contract with the
+one you approved:
+
+<!-- cwd: docs/examples/agent/gaming -->
+```console
+$ custodes diff approved.py bent_contract.py
+...
+Postcondition disagreement
+    input: total=5000
+    output: result=0
+    spec A (`shipping`): ALLOWS
+    spec B (`shipping`): FORBIDS
+...
+$ custodes diff approved.py excluded_input.py
+...
+Precondition disagreement
+    input: total=5000
+    spec A (`shipping`): ACCEPTS
+    spec B (`shipping`): REJECTS
+...
+$ echo $?
+1
+```
+
+Both diffs point at `total=5000`, the input the audit had reported. A changed contract is not
+always wrong, because requirements change. But the change should be a decision that someone
+made, not a side effect of making the audit pass.
+
+**How to catch it.**
+
+1. **Tell the agent the rule.** The project instructions of [6.2](#62-set-up-claude-code), the
+   plugin's skill and the hook's message all say it: do not weaken a contract, or narrow its
+   inputs, to make the audit pass.
+2. **Diff each changed contract against the approved one.** In a pull request, compare each
+   changed file with its version on the main branch, for example:
+
+   ```bash
+   git show origin/main:src/shipping.py > /tmp/shipping_main.py
+   custodes diff /tmp/shipping_main.py src/shipping.py
+   ```
+
+   `custodes diff` exits with 0 only when it proves that the two contracts mean the same. When a
+   file has several functions with contracts, pick one with `--fn NAME`. To check every changed
+   contract on each pull request, script it: `custodes.api.diff_sources(old_text, new_text,
+   fn_name=name)` returns a report whose `status` is `EQUIVALENT`, `INEQUIVALENT` or `UNKNOWN`
+   ([Reference 4.9](REFERENCE.md#49-the-python-api-in-your-own-tooling)), and
+   `custodes diff --format json` gives the same result to other tools.
+3. **Look for the other shortcuts.** Each of these can make an audit pass without a better
+   contract:
+   - deleting a contract: a function without one is not audited, and an audit that finds no
+     contract at all passes, with the warning `no spec'd function found`;
+   - adding `@spec_meta(domain_bounds=...)` or `nondeterministic=True` when the requirement
+     does not call for it;
+   - lowering `--min-mks`, or removing the hook or the CI step. Ask for a code owner's review of
+     changes to those files (on GitHub, with a `CODEOWNERS` file);
+   - a postcondition copied from the code ([6.7](#67-review-an-ai-agents-pull-request)), which
+     passes every check.
+4. **Read the contracts.** They are a few lines each, much shorter than the code, and they are
+   the part of the change that says what the code is for.
+
+> **In short:** a passing audit says that a contract is strong and kept, not that it is the one
+> you approved. Diff changed contracts against the approved version, and read them.
+
+## 7. Custodes in your workflow
+
+The same checks fit wherever you work:
+- in CI;
+- in your test suite;
+- from your own Python code;
+- on SMT-LIB2 specs;
+- in machine-learning experiments.
+
+Each section shows the setup and one real run.
+
+### 7.1 Block weak contracts in CI
+
+**The situation.** An AI agent opens a pull request with a new function and its contract, the
+`@requires` and `@ensures` lines that say what the function accepts and what it promises. The tests
+pass and the check is green. But the contract can still say almost nothing: `result >= 0` is also
+true of a function that always returns 0. A CI gate runs Custodes on every pull request and turns
+the check red when a contract checks nothing, is too weak to catch bugs, or is broken by the code.
+
+**Try it.** The repository keeps its billing code in `billing/`. `refund.py` has an exact contract.
+`late_fee.py` is new in the pull request, and its only postcondition (the promise about the return
+value, `result`) is `result >= 0`:
+
+<!-- file: docs/examples/ci/billing/late_fee.py -->
+```python
+from custodes import ensures, requires
+
+
+@requires("amount >= 0")
+@requires("days_late >= 0")
+@ensures("result >= 0")
+def late_fee(amount: int, days_late: int) -> int:
+    """5 cents per day late, but never more than 10% of the amount (all in cents)."""
+    return min(5 * days_late, amount // 10)
+```
+
+Run the command that CI will run. It searches the directory for files with contracts:
+
+<!-- cwd: docs/examples/ci -->
+```console
+$ custodes audit billing
+Custodes 0.1.0: 2 functions audited in 2 files
+...
+Mutation analysis (symbolic): MKS 0.10 (1/10) is below the threshold 0.85
+...
+        M001 [return, symbolic] line 9: `return min(5 * days_late, amount //
+        10)` -> `return 0`
+...
+Verdict: FAILED
+    - `late_fee`: mutation kill score 0.10 is below the minimum 0.85
+$ echo $?
+1
+```
+
+Custodes made 10 small deliberate bugs in `late_fee`, called *mutants*, and the contract rejects
+only 1 of them. That share is the *kill score* (`MKS`), 0.10 here, and by default the gate asks
+for at least 0.85. `M001` is one that gets through: a `late_fee` that never charges anything.
+([4.4](#44-a-contract-too-weak-to-catch-bugs) shows how to fix such a contract.)
+
+CI decides from the exit code:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The gate passed. |
+| `1` | The gate failed: a critical finding (a contract that checks nothing, code that breaks its contract, a contract Custodes cannot read), a kill score below the minimum, code that could not be checked, or an undecided check. The report lists every reason. |
+| `2` | Custodes could not do the job: a wrong path, a bad option, nothing could be loaded. |
+
+So a typo in the path fails the job too. Exit code 1 does not mean "there are findings": a
+harmless warning, such as a clause that the others already imply, still gives 0. One case to
+watch: a path that exists but holds no contract passes, with the warning
+`no spec'd function found in 1 file; nothing was checked (are these the right paths?)`.
+
+**See the findings on the pull request.** *SARIF* is a standard JSON format for the results of
+code-checking tools. GitHub's code scanning reads it and shows each result as an alert on the line
+it points at, so the reviewer sees the finding next to the code. With `--format sarif --output`,
+Custodes writes the report to a file and prints one summary line:
+
+<!-- cwd: docs/examples/ci -->
+```console
+$ custodes audit billing --format sarif --output custodes.sarif
+Custodes 0.1.0: FAILED; 2 functions in 2 files; findings: 0 critical, 2 warning, 0 info; SARIF report written to custodes.sarif
+$ python show_alerts.py custodes.sarif
+billing/late_fee.py:7: warning UNDERSPECIFIED_OUTPUT: The postconditions allow more than one return value
+billing/late_fee.py:7: warning WEAK_SPEC: The contract of `late_fee` is weak
+```
+
+[`show_alerts.py`](examples/ci/show_alerts.py) prints the start of each result: these are the two
+alerts GitHub would show on line 7 of `late_fee.py`. The full messages also give the input that
+shows each problem.
+
+**Add the gate to GitHub.** The Custodes repository is also a GitHub Action. Save this workflow as
+`.github/workflows/custodes.yml` in your repository:
+
+<!-- file: docs/examples/ci/custodes.yml -->
 ```yaml
 name: Custodes
 
@@ -1280,1472 +2440,153 @@ jobs:
   custodes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: saliAlavi/custodes@v0.1.0
         with:
-          paths: src/specs          # files or directories, separated by spaces or newlines
-          args: --min-mks 0.9       # optional: extra `custodes audit` options
+          paths: billing   # files or directories, separated by spaces or newlines
 ```
 
-The action installs Custodes, runs `custodes audit <paths> <args> --format sarif --output
-custodes.sarif`, uploads the report to code scanning, and then fails the step if the gate failed.
-So the report is uploaded even when the gate fails. Its inputs:
+The action installs Custodes, runs the SARIF command above on `paths`, uploads the report to code
+scanning (which must be enabled for the repository), and then fails the job if the gate failed. A
+failing pull request therefore still gets its alerts. No API key is needed. Under `with:`, add
+`args: --min-mks 1.0` for a stricter kill score, or `upload-sarif: "false"` without code scanning.
+To pin the action to a commit, as `actions/checkout` is here, put its SHA in place of `v0.1.0`. In
+another CI system, run `custodes audit <paths>` and let the exit code fail the job. The action has
+been tested locally but has not yet run on GitHub.
 
-| Input | Default | Meaning |
-|---|---|---|
-| `paths` | (required) | Files or directories to audit, separated by spaces or newlines. Directories are searched recursively. |
-| `args` | `""` | Extra options for `custodes audit`, separated by spaces, for example `--min-mks 1.0 --timeout-ms 10000`. |
-| `sarif-file` | `custodes.sarif` | Where to write the SARIF report. |
-| `upload-sarif` | `"true"` | `"false"` writes the report without uploading it. |
-| `category` | `custodes` | The code scanning category. An upload replaces the alerts of the last upload with the same category, and a job can upload each category only once, so each use of the action in a workflow (each job, matrix leg or step that audits other paths) needs its own. |
-| `python-version` | `"3.12"` | The Python version Custodes runs on. |
-| `version` | `""` | A Custodes version to install from PyPI. Empty installs Custodes from the action's own source, which matches the ref you pinned. |
+The action installs Custodes in an environment of its own. The code it audits can import the
+standard library, `custodes` and your repository's own files, but not your project's other
+dependencies. If your modules import packages such as `requests`, do not use the action: install
+your project and Custodes in one environment (`pip install -e . custodes`), then run
+`custodes audit <paths> --format sarif --output custodes.sarif` in a step of your own, as the
+example workflow does. Otherwise each such function fails with the `IMPL_UNVERIFIED` error of
+[section 10](#10-common-problems), or its proof goes unchecked.
+[Reference 4.2](REFERENCE.md#42-a-ci-gate-in-github-actions-with-sarif-code-scanning) lists its
+inputs and shows a [workflow](../.github/workflows/custodes-example.yml) without the action.
 
-Its outputs are `exit-code` (0, 1 or 2) and `sarif-file`. Without code scanning, set
-`upload-sarif: "false"`. The job still fails when the gate fails, and the step log shows only
-Custodes' one-line summary. To see the full report in the log, run `custodes audit <paths>` as a
-plain step instead.
+> **In short:** `custodes audit` exits 1 when a contract is empty, weak or broken, so one workflow
+> step stops such a pull request, and SARIF puts each finding on the line it is about.
 
-The repository's own example workflow,
-[`.github/workflows/custodes-example.yml`](../.github/workflows/custodes-example.yml), spells the
-same steps out without the action, so you can adapt them to other setups. Without its comments,
-it is:
+Details: [Reference 2.7](REFERENCE.md#27-the-ci-gate-and-exit-codes) (what fails the gate).
 
-```yaml
-name: Custodes
+### 7.2 Check contracts while your tests run
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+**The situation.** The audit checks each function on its own, against the inputs its contract
+allows. It does not see how the rest of your code calls that function. When a caller passes
+something the contract forbids, a test with a loose assert stays green, and the bug ships. With
+runtime checks on, each call your tests make to a function with a contract also checks that
+contract: what goes in, and what comes back.
 
-permissions:
-  contents: read
-  security-events: write
+**Try it.** `apply_discount` from the quick start has an exact contract and is proved correct
+([2.3](#23-make-the-contract-say-what-you-mean)). Its *preconditions*, the `@requires` lines, say
+what a caller may pass in:
 
-jobs:
-  custodes:
-    name: Audit specifications
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.11"
-
-      - name: Install Custodes
-        run: uv sync --no-dev
-
-      - name: Audit the specifications
-        id: custodes
-        continue-on-error: true
-        run: |
-          status=0
-          uv run custodes audit examples/withdraw.py examples/withdraw.smt2 \
-            --format sarif --output custodes.sarif || status=$?
-          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
-          exit "$status"
-
-      - name: Upload the SARIF report to Code Scanning
-        if: always() && hashFiles('custodes.sarif') != ''
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          sarif_file: custodes.sarif
-          category: custodes
-
-      - name: Fail the job if the audit failed
-        if: steps.custodes.outcome == 'failure'
-        env:
-          EXIT_CODE: ${{ steps.custodes.outputs.exit_code }}
-        run: |
-          echo "::error::Custodes exited with code ${EXIT_CODE:-unknown} (1: the CI gate failed, 2: nothing could be loaded or an internal error); see the audit step's log and the Code Scanning alerts."
-          exit "${EXIT_CODE:-1}"
-```
-
-The audit step may fail, so it continues on error and records the exit code. The SARIF report is
-uploaded in every case, and the last step fails the job with Custodes' exit code. The upload
-needs `security-events: write` (in a private repository also `actions: read`) and GitHub code
-scanning enabled for the repository. Without code scanning, delete the upload step and keep the
-last one, as the workflow's comments say. The job still fails when the gate fails. With
-`--output`, though, the log shows only Custodes' one-line summary, so also remove
-`--format sarif --output custodes.sarif` from the audit command to get the full report in the
-log.
-
-To adapt this workflow to your own repository:
-
-1. Install Custodes with `pip install custodes` (or `uv tool install custodes`) instead of
-   `uv sync --no-dev`, and drop the `uv run` prefix.
-2. Replace the two example paths with your spec files or directories (directories are searched
-   recursively).
-3. Choose the gate: `--min-mks 1.0` for critical code, or keep the default 0.85.
-
-Every action in the workflow, and in `action.yml`, is pinned to a commit SHA, with its release in
-a comment. Dependabot in the Custodes repository proposes updates.
-
-The same audit command, run locally on copies of the two example files:
-
-```console
-$ custodes audit examples/withdraw.py examples/withdraw.smt2 --format sarif --output custodes.sarif
-Custodes 0.1.0: PASSED; 2 functions in 2 files; findings: 0 critical, 2 warning, 0 info; SARIF report written to custodes.sarif
-$ echo $?
-0
-```
-
-Each finding becomes one SARIF result. The first result of that report:
-
-```console
-$ python -c "import json; print(json.dumps(json.load(open('custodes.sarif'))['runs'][0]['results'][0], indent=2))"
-{
-  "ruleId": "REDUNDANT_CLAUSE",
-  "ruleIndex": 3,
-  "level": "warning",
-  "message": {
-    "text": "The postcondition `result >= 0` (line 15) is redundant: given the preconditions it is implied by the other postconditions, so removing it does not change which return values are allowed."
-  },
-  "locations": [
-    {
-      "physicalLocation": {
-        "artifactLocation": {
-          "uri": "examples/withdraw.py",
-          "uriBaseId": "%SRCROOT%"
-        },
-        "region": {
-          "startLine": 15,
-          "startColumn": 2
-        }
-      },
-      "logicalLocations": [
-        {
-          "name": "withdraw",
-          "kind": "function"
-        }
-      ]
-    }
-  ],
-  "partialFingerprints": {
-    "custodesFinding/v1": "9dc3cd89f04e6fbf5130eca61919faa5161e553fd33eafbe8a98b0e1ba4be0fb"
-  },
-  "properties": {
-    "custodes": {
-      "kind": "REDUNDANT_CLAUSE",
-      "severity": "warning",
-      "function": "withdraw",
-      "clause": "result >= 0",
-      "witness": null,
-      "solver_status": "unsat",
-      "details": {
-        "clause_kind": "ensures",
-        "clause_index": 0,
-        "interchangeable_with": [],
-        "guards": []
-      }
-    }
-  }
-}
-```
-
-The SARIF log has one rule per finding kind (rule id = kind). CRITICAL becomes level `error`,
-WARNING `warning`, INFO `note`. Paths are relative to the working directory. The fingerprints are
-stable across runs, so code scanning tracks the same alert over time. The run's
-`properties.custodes` object carries the verdict (`passed`, `failure_reasons`), `min_mks` and
-`files`.
-
-**Success** is a green job, and code-scanning alerts for the warnings you chose to keep.
-
-**Pitfalls.**
-
-- An audit that finds no function with a contract **passes** (exit 0) and prints
-  `warning: no spec'd function found in 1 file; nothing was checked (are these the right
-  paths?)` on stderr. Check the step log, or use `--format json` and check that `functions` is
-  not empty.
-- A contract on a class method, a nested function or a function defined inside an `if` or
-  `try` block is not audited. It is a CRITICAL load error, so the gate fails until you move the
-  contract to a module-level function or remove it ([6.2](#62-what-custodes-reads)).
-- CI runners can be slow. A Z3 query that times out is `UNKNOWN`, and an undecided hard-gate
-  check fails the gate. If that happens, raise `--timeout-ms`.
-- Exit code 2 means "nothing could be loaded" or an internal error, not "the specs are bad".
-- Neither the action nor the example workflow has run on GitHub yet. The action's audit step is
-  tested locally (`tests/test_github_action.py`), and the commit SHAs it pins were read from the
-  actions' release tags (ADR 0018).
-
-In other CI systems, use `custodes audit <paths> --format json --output custodes.json` and the
-exit code; the JSON has `passed` and `failure_reasons` at the top level.
-
-### 5.3 An AI coding agent loop in Claude Code (MCP)
-
-**Situation.** An agent writes functions with contracts. You want it to check its own contracts
-while it works, and to stop only when they are strong.
-
-**Why Custodes helps.** `custodes mcp` is an MCP (Model Context Protocol) server. It gives the
-agent four tools that return structured JSON, including an ordered list of what to fix next
-(`next_steps`) and a clear stop rule.
-
-**Install the Claude Code plugin.** The plugin registers the server and adds a skill,
-`audit-specs` (`/custodes:audit-specs`). The skill tells Claude when to audit a spec, to fix what
-the audit finds in the order of `next_steps`, and never to weaken a contract to make it pass. In
-Claude Code:
-
-```text
-/plugin marketplace add saliAlavi/custodes
-/plugin install custodes@custodes
-```
-
-From a shell, the same is `claude plugin marketplace add saliAlavi/custodes` and then
-`claude plugin install custodes@custodes`. The plugin starts the server with
-`uvx --from custodes==0.1.0 custodes mcp`, so it needs [uv](https://docs.astral.sh/uv/) on your
-`PATH`. The first start downloads that version of Custodes from PyPI. Its tools then appear to
-the model as `mcp__plugin_custodes_custodes__audit_python_spec` and so on, and `/mcp` lists the
-server as `plugin:custodes:custodes`. The plugin's files are in
-[`plugins/custodes`](../plugins/custodes) in the Custodes repository. What has been tested:
-
-- with Claude Code 2.1.353, `claude plugin validate` accepts the plugin and its marketplace, and
-  `claude plugin marketplace add` and `claude plugin install` work on a local copy of the
-  repository;
-- the plugin's server command, with a local wheel in place of the PyPI download, starts and
-  serves the four tools to the MCP Python SDK's client.
-
-Installing from GitHub, and a Claude Code session in which the model uses the tools and the
-skill, have not been tested yet.
-
-**Or register the server yourself.** With the Claude Code CLI (`--scope project` writes
-`.mcp.json` at the project root, to share it with everyone who uses the project):
-
-```bash
-# Custodes installed with pip, `custodes` on PATH:
-claude mcp add --transport stdio --scope project custodes -- custodes mcp
-
-# Without installing it, through uv:
-claude mcp add --transport stdio --scope project custodes -- uvx custodes mcp
-
-# Custodes in a uv-managed checkout (give the absolute path of your checkout):
-claude mcp add --transport stdio --scope project custodes -- \
-  uv run --project /absolute/path/to/custodes custodes mcp
-```
-
-Or commit a `.mcp.json` yourself:
-
-```json
-{
-  "mcpServers": {
-    "custodes": {
-      "type": "stdio",
-      "command": "custodes",
-      "args": ["mcp"],
-      "env": {}
-    }
-  }
-}
-```
-
-`--scope user` makes the server available in all your projects; without `--scope`, the default
-`local` scope keeps it private to you in the current project. Claude Code asks for approval
-before it first uses a project-scoped server. `claude mcp list`, or `/mcp` inside Claude Code,
-shows whether it is connected. If `custodes` is not on Claude Code's `PATH`, use the absolute
-path of the console script (for example `<checkout>/.venv/bin/custodes`) as `command`.
-
-**Other MCP clients.** Any client that starts local MCP servers over stdio can use Custodes.
-The server is the command `custodes` with the one argument `mcp`. It needs no environment
-variables and no network. Clients that read the common `mcpServers` JSON format take the same
-entry as the `.mcp.json` above; `"type": "stdio"` is a Claude Code field that other clients may
-not need. Claude Desktop, for example, reads `claude_desktop_config.json` (Settings > Developer >
-Edit Config opens it). On macOS the file is
-`~/Library/Application Support/Claude/claude_desktop_config.json`, and on Windows
-`%APPDATA%\Claude\claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "custodes": {
-      "command": "/absolute/path/to/custodes",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-After you save the file, quit Claude Desktop completely and start it again. A desktop app does
-not start from your shell and may not see your `PATH`, so give the absolute path of the console
-script. Claude Desktop runs on macOS and Windows, while Custodes is tested only on Linux
-([4.1](#41-install)). It is untested on macOS. On Windows the three tools that run code
-(`audit_python_spec`, `verify_python_impl`, `score_spec_rlvr`) cannot work, because the
-sandbox needs POSIX signals and resource limits. For Cursor and other editors, see the
-client's own documentation for where its MCP configuration lives.
-
-Custodes' server has been tested only with the MCP Python SDK's client (as in the example
-below, and in the plugin test above). No other client, Claude Code included, has used its tools
-yet.
-
-**The four tools.** They take Python source code as strings, run offline, and publish an output
-schema.
-
-| Tool | Arguments | What it does |
-|---|---|---|
-| `audit_python_spec` | `source_code`, `fn_name` (optional), `min_mks` (default 0.85) | Engines 1, 4 and 2, like `custodes audit`. Returns `passed`, `failure_reasons`, `next_steps`, `load_errors`, and per function the vacuity checks, the verification status with any counterexample, the MKS with up to 5 surviving mutants, and all findings. |
-| `diff_python_specs` | `source_a`, `source_b`, `fn_name` | Engine 3: `equivalent`, `status`, both query statuses and each disagreement with its witness. Nothing is executed. |
-| `verify_python_impl` | `source_code`, `fn_name` (optional) | Engine 4 only. It does **not** check the contract itself, so a vacuous contract verifies (see [2.2](#22-vacuous-specs)). For a proof, `cross_check_samples` gives the inputs the cross-check ran (0 when it could not run). |
-| `score_spec_rlvr` | `candidate_source`, `gold_source`, `fn_name` | The RLVR reward of [5.6](#56-rlvr-a-reward-for-spec-writing-models). |
-
-**The loop and the stop rule.** The server tells the agent this workflow:
-
-1. Write the typed function and its contract.
-2. Call `audit_python_spec` with the whole module (`min_mks=1.0` for the strictest gate).
-3. Follow `next_steps` in order.
-4. Repeat until **`passed` is true and `next_steps` is empty**.
-
-The stop rule is stricter than the gate. `next_steps` lists every surviving mutant (up to 5, then
-a count) even when the MKS meets `min_mks`, and it lists `UNDERSPECIFIED_OUTPUT` and
-`PARTIAL_CLAUSE` warnings, which do not fail the gate. `REDUNDANT_CLAUSE` is not listed, because
-it is harmless.
-
-**Example.** This small client script uses the MCP Python SDK (installed with Custodes) to call
-the tool as an agent would. It needs version 2.x of the SDK, which `uv.lock` installs (2.3.0);
-the `Client` class does not exist in 1.x. Save it as `call_audit.py`:
-
+<!-- excerpt: docs/examples/runtime_checks/discount.py -->
 ```python
-"""Call the audit_python_spec tool of `custodes mcp` over stdio, as an agent would."""
-
-import json
-import sys
-from pathlib import Path
-
-import anyio
-from mcp import Client
-from mcp.client.stdio import StdioServerParameters, stdio_client
-
-
-async def main(path: str) -> None:
-    server = StdioServerParameters(command="custodes", args=["mcp"])
-    async with Client(stdio_client(server)) as client:
-        tools = await client.list_tools()
-        print("tools:", ", ".join(tool.name for tool in tools.tools))
-        result = await client.call_tool(
-            "audit_python_spec",
-            {"source_code": Path(path).read_text(), "min_mks": 1.0},
-        )
-        data = result.structured_content or {}
-        print(json.dumps({key: data.get(key) for key in ("passed", "failure_reasons", "next_steps")}, indent=2))
-
-
-anyio.run(main, sys.argv[1])
+@requires("price >= 0")
+@requires("0 <= percent <= 100")
+@ensures("result == price * (100 - percent) // 100")
 ```
 
-With the weak `fee.py` of tutorial step 2:
+A shopping cart adds up its coupons and calls it, and two tests check the cart:
 
-```console
-$ python call_audit.py fee.py
-tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
-{
-  "passed": false,
-  "failure_reasons": [
-    "`fee`: mutation kill score 0.10 is below the minimum 1.00"
-  ],
-  "next_steps": [
-    "`fee`: mutant M001 survives (line 8: `if premium` -> `if True`): on amount=0, premium=False the implementation gives 5 and the mutant gives 0, which every postcondition accepts. Strengthen the postconditions so they reject it",
-    "`fee`: mutant M002 survives (line 8: `if premium` -> `if False`): on amount=0, premium=True the implementation gives 0 and the mutant gives 5, which every postcondition accepts. Strengthen the postconditions so they reject it",
-    "`fee`: mutant M003 survives (line 9: `return 0` -> `return 0 + 1`): on amount=0, premium=True the implementation gives 0 and the mutant gives 1, which every postcondition accepts. Strengthen the postconditions so they reject it",
-    "`fee`: mutant M004 survives (line 9: `return 0` -> `return 1`): on amount=0, premium=True the implementation gives 0 and the mutant gives 1, which every postcondition accepts. Strengthen the postconditions so they reject it",
-    "`fee`: mutant M006 survives (line 10: `if amount < 100` -> `if True`): on amount=120, premium=False the implementation gives 6 and the mutant gives 5, which every postcondition accepts. Strengthen the postconditions so they reject it",
-    "`fee`: 13 more mutants survive; audit again after strengthening the postconditions",
-    "`fee`: resolve the UNDERSPECIFIED_OUTPUT warning: The postconditions allow more than one return value: for amount=0, premium=False both result=1 and result=0 satisfy every postcondition. If one exact result is intended, strengthen the postconditions; if several are, mark the function @spec_meta(nondeterministic=True)."
-  ]
-}
-```
-
-With the final `fee.py` of tutorial step 6, the agent can stop:
-
-```console
-$ python call_audit.py fee.py
-tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
-{
-  "passed": true,
-  "failure_reasons": [],
-  "next_steps": []
-}
-```
-
-**What to do with each kind of next step.** The steps come in this order:
-
-| Next step starts with | Meaning | What the agent should do |
-|---|---|---|
-| `Fix the load error: ...` | The source or a contract could not be loaded (syntax error, unsupported type or construct). | Fix the code or the clause. Section [6.1](#61-the-clause-language) lists what is supported. |
-| `` `f`: fix the VACUOUS_PRECONDITION finding: `` (also `UNSATISFIABLE_SPEC`, `TAUTOLOGICAL_POSTCONDITION`) | The contract itself is broken: no valid input, no allowed result, or no constraint on the result. | Rewrite the named clauses. Nothing after this is meaningful until it is fixed, so later steps for this function are not listed. |
-| `` `f`: the solver could not decide ... `` | A hard-gate check of Engine 1 ended `UNKNOWN`. | Simplify the clauses, or bound the inputs with `@spec_meta(domain_bounds=...)`. |
-| `` `f`: the implementation violates the contract on ...: it returns ...; failing postcondition: ... `` (`postconditions` when several fail) | Engine 4 found a counterexample. | Decide which is wrong for that input: the code or the contract. Fix it, then audit again **before** working on mutants (see below). |
-| `` `f`: the implementation could not be verified: ... `` | Engine 4 ended `UNKNOWN`. | Follow the reason (for example a module that cannot be loaded in the sandbox, or module code that does not finish loading). A call that times out is not this case: it counts as a violation. |
-| `` `f`: mutant Mxxx survives (...): on <input> the implementation gives A and the mutant gives B, which every postcondition accepts. Strengthen the postconditions so they reject it `` | The contract accepts a wrong result B for that input. | Add or tighten a postcondition that holds for A and fails for B on inputs of that kind. Usually: one `implies(<branch condition>, result == ...)` per branch. |
-| `` `f`: mutant Mxxx survives (...): ... The implementation violates the contract, so this mutant may be the correct behaviour: ... `` | The same, while the implementation is `VIOLATED`. | Fix the implementation first and audit again (see below). |
-| `` `f`: N more mutants survive; audit again ... `` (`1 more mutant survives`) | More survivors than listed. | Fix the listed ones and audit again. |
-| `` `f`: N mutants could not be classified ... `` (`1 mutant`) | Unknown mutants that could lower the score. | Simplify the code or contract; for a library caller, raise `timeout_ms`. |
-| `` `f`: resolve the UNDERSPECIFIED_OUTPUT warning: ... `` | One input allows two results (the witness shows both). | Pin the result, or mark the function `@spec_meta(nondeterministic=True)` if several results are intended. |
-| `` `f`: resolve the PARTIAL_CLAUSE warning: ... `` | A clause can raise (index out of range, division by zero) on a valid input. | Guard it with `implies(...)` or a precondition. |
-
-**Fix a violation before chasing mutants.** When the implementation is wrong, a "surviving
-mutant" can be a *correct* program. Take this broken copy of the final `fee` (`broken_fee.py`):
-it uses `<= 100` and divides by 10, so it returns 10 for `amount=101` where the contract says
-`101 // 20 = 5`:
-
+<!-- file: docs/examples/runtime_checks/cart.py -->
 ```python
-from custodes import ensures, requires
+from discount import apply_discount
 
 
-@requires("amount >= 0")
-@ensures("implies(premium, result == 0)")
-@ensures("implies(not premium and amount < 100, result == 5)")
-@ensures("implies(not premium and amount >= 100, result == amount // 20)")
-def fee(amount: int, premium: bool) -> int:
-    if premium:
-        return 0
-    if amount <= 100:
-        return 5
-    return amount // 10
+def cart_total(prices: list[int], coupons: list[int]) -> int:
+    """The total in cents after every coupon (each a percentage) is applied."""
+    percent = sum(coupons)
+    return sum(apply_discount(price, percent) for price in prices)
 ```
 
-`audit_python_spec` on this module gives these next steps:
-
-```text
-`fee`: the implementation violates the contract on amount=101, premium=False: it returns 10; failing postcondition: `implies(not premium and amount >= 100, result == amount // 20)`. Fix the implementation, or the contract if it states the wrong behaviour
-`fee`: mutant M006 survives (line 11: `if amount <= 100` -> `if True`): on amount=101, premium=False the implementation gives 10 and the mutant gives 5, which every postcondition accepts. The implementation violates the contract, so this mutant may be the correct behaviour: fix the implementation first, then audit again before strengthening the postconditions
-`fee`: mutant M009 survives (line 11: `amount <= 100` -> `amount <= 101`): on amount=101, premium=False the implementation gives 10 and the mutant gives 5, which every postcondition accepts. The implementation violates the contract, so this mutant may be the correct behaviour: fix the implementation first, then audit again before strengthening the postconditions
-```
-
-Mutants M006 and M009 return 5, which is the right answer. Strengthening the contract to reject
-them would be wrong, and the steps say so. Fix the counterexample first and audit again; such
-survivors then disappear. `custodes audit` prints the same advice under the surviving mutants
-of a function whose implementation is `VIOLATED`, and its `WEAK_SPEC` message says it too.
-
-**Errors.** These come back as MCP tool errors (`isError`) with a message that names the
-argument: source that does not parse, a module without any contract, an unknown `fn_name`, an
-unknown argument name, or an argument of the wrong JSON type (`min_mks` must be a number). For
-example, `fn_name="fees"` on the module above gives:
-
-```text
-Error executing tool audit_python_spec: nothing was audited: no spec'd function `fees` in the source; functions with a contract that load: `fee`
-```
-
-`score_spec_rlvr` is the exception: a candidate that does not parse scores 0.0 with
-`SPEC_PARSE_ERROR`.
-
-**Things to know.**
-
-- `audit_python_spec`, `verify_python_impl` and `score_spec_rlvr` run the submitted code in the
-  sandbox, which starts in a scratch directory. The module must be self-contained: it can import
-  the standard library and `custodes`, not your project's other modules. Functions that need
-  project imports are better audited with `custodes audit` on the file: there the module is
-  loaded from its own directory, and a module inside a package is loaded as part of that
-  package, so relative imports work ([section 9](#9-limits-when-not-to-trust-a-result)).
-- The sandbox is **not a security boundary** (see [section 9](#9-limits-when-not-to-trust-a-result)).
-  Only let an agent submit code you would run in your own tests.
-- The server answers one call at a time. A cancelled call stops its work, and the next call
-  starts right away. Calls that wait for their turn do not hold up pings or cancellations.
-- Arguments are taken as sent: `fn_name="null"` names a function called `null`. A request whose
-  JSON the server cannot parse, or whose id is neither a string nor an integer, gets a JSON-RPC
-  error response instead of no answer.
-- An agent can reach "passed" in ways you do not want: by copying the implementation into an
-  exact postcondition, or by changing the code to fit a wrong contract. Review the contract text
-  before you merge. A project instruction such as the following helps:
-
-  ```text
-  After you write or change a function with a contract, call the Custodes tool
-  audit_python_spec on the whole module with min_mks=1.0. Follow next_steps in order and
-  repeat until passed is true and next_steps is empty. Write postconditions from the
-  requirement, not from the code. Never delete or weaken a clause to make the audit pass;
-  if you think a clause is wrong, say so.
-  ```
-
-### 5.4 Detect intent drift between two specs
-
-**Situation.** Two people, or two models, wrote specs for the same requirement. Or you refactored
-a spec and want to know whether its meaning changed.
-
-**Why Custodes helps.** `custodes diff` proves two specs equivalent, or finds an input (and
-output) where they disagree. Nothing is executed.
-
-**Steps.** The two shipping specs of [section 2.4](#24-intent-drift) in full. `shipping_a.py`:
-
+<!-- file: docs/examples/runtime_checks/test_cart.py -->
 ```python
-from custodes import ensures, requires
+from cart import cart_total
 
 
-@requires("total >= 0")
-@ensures("implies(total >= 50, result == 0)")
-@ensures("implies(total < 50, result == 7)")
-def shipping(total: int) -> int:
-    return 0 if total >= 50 else 7
+def test_one_coupon() -> None:
+    assert cart_total([1000, 500], [10]) == 1350
+
+
+def test_two_coupons_never_cost_more() -> None:
+    assert cart_total([1000], [60, 50]) <= 1000
 ```
 
-`shipping_b.py`:
+The second test passes, yet 60% plus 50% is 110% off: the total is -100 cents, and the shop pays
+the customer a dollar. Run the tests as usual, then with the environment variable
+`CUSTODES_RUNTIME_CHECK=1` (pytest prints `.` for a test that passes and `F` for one that fails):
 
-```python
-from custodes import ensures, requires
-
-
-@requires("total > 0")
-@ensures("implies(total > 50, result == 0)")
-@ensures("implies(total <= 50, result == 7)")
-def shipping(total: int) -> int:
-    return 0 if total > 50 else 7
-```
-
+<!-- cwd: docs/examples/runtime_checks -->
 ```console
-$ custodes diff shipping_a.py shipping_b.py
-Spec diff: spec A `shipping` vs spec B `shipping` ──────────────────────────────
-Verdict: INEQUIVALENT
-Queries
-    query           status   meaning
-    ───────────────────────────────────────────
-    precondition    SAT      disagreement found
-    postcondition   SAT      disagreement found
-Precondition disagreement
-    input: total=0
-    spec A (`shipping`): ACCEPTS
-    spec B (`shipping`): REJECTS
-Postcondition disagreement
-    input: total=50
-    output: result=0
-    spec A (`shipping`): ALLOWS
-    spec B (`shipping`): FORBIDS
-
-Findings (0 critical, 2 warning, 0 info)
-    WARNING (2)
-        WARNING  PRECONDITION_DISAGREEMENT  in `shipping`
-            Spec A (`shipping`) accepts the input total=0 but spec B
-            (`shipping`) rejects it: its precondition `total > 0` (line 4) does
-            not hold. The specs disagree on which inputs are valid.
-            clause: `total > 0`
-            location: shipping_b.py:4
-            witness: total=0
-            note: spec A accepts and spec B rejects the input
-        WARNING  POSTCONDITION_DISAGREEMENT  in `shipping`
-            For the input total=50, which both specs accept, spec A (`shipping`)
-            allows result=0 but spec B (`shipping`) forbids it: its
-            postcondition `implies(total <= 50, result == 7)` (line 6) does not
-            hold. The specs disagree on which outputs are correct.
-            clause: `implies(total <= 50, result == 7)`
-            location: shipping_b.py:6
-            witness: total=50 -> result=0
-            note: spec A allows and spec B forbids result=0
+$ python -m pytest -q test_cart.py
+..                                                                       [100%]
+...
+$ CUSTODES_RUNTIME_CHECK=1 python -m pytest -q test_cart.py
+.F                                                                       [100%]
+...
+E       custodes.contracts.ContractViolation: precondition `0 <= percent <= 100` of `apply_discount` violated (price=1000, percent=110)
+...
 $ echo $?
 1
 ```
 
-**How to read it.** Two queries always run:
+**What the output tells you.** `ContractViolation` names the clause that failed and the values of
+that call. A failed precondition means the caller is wrong: `cart_total` passed `percent=110`, so
+cap the total discount there. A failed *postcondition* (an `@ensures` line) would mean that the
+function itself returned something it promised not to.
 
-- *precondition*: is there an input that exactly one spec accepts? Here `total=0`: an empty
-  order is valid for A and invalid for B.
-- *postcondition*: is there an input that both accept, and a result that exactly one allows?
-  Here `total=50` with `result=0`.
+**How it works.** By default the decorators do nothing at run time: they return your function
+unchanged, so they cost nothing in production. When `CUSTODES_RUNTIME_CHECK` is `1` (or `true`,
+`yes`, `on`) at the moment a module is imported, they wrap each function that has a contract: each
+call checks the preconditions, runs the function, and checks the postconditions, in plain Python.
+`custodes.ContractViolation` is a kind of `AssertionError`, so pytest reports an ordinary failure.
 
-Each finding names the clause that makes the difference. Turn each witness into a question for
-the requirement's owner: "Is an order of exactly 50 free?"
+To turn the checks on for every test run, set the variable at the top of `conftest.py`, which pytest
+loads before your tests import your code. In [`always_on/`](examples/runtime_checks/always_on), a
+copy of this example with that file added, plain `python -m pytest` finds the bug:
 
-**Checking a refactoring.** When the meaning must not change, `EQUIVALENT` is the answer you
-want. Here the fee contract of the tutorial is rewritten as one conditional expression
-(`fee_refactored.py`):
-
+<!-- file: docs/examples/runtime_checks/always_on/conftest.py -->
 ```python
-@requires("amount >= 0")
-@ensures("result == (0 if premium else 5 if amount < 100 else amount // 20)")
+import os
+
+# Check every Custodes contract while the tests run. This must happen before the
+# modules with contracts are imported, so it is at the top of conftest.py.
+os.environ.setdefault("CUSTODES_RUNTIME_CHECK", "1")
 ```
 
+<!-- cwd: docs/examples/runtime_checks/always_on -->
 ```console
-$ custodes diff fee.py fee_refactored.py
-Spec diff: spec A `fee` vs spec B `fee` ────────────────────────────────────────
-Verdict: EQUIVALENT
-Queries
-    query           status   meaning
-    ────────────────────────────────────────
-    precondition    UNSAT    no disagreement
-    postcondition   UNSAT    no disagreement
-
-Findings: none
-$ echo $?
-0
+$ python -m pytest -q test_cart.py
+.F                                                                       [100%]
+...
 ```
 
-**Rules.**
+Runtime checks do not replace the audit: they check only the inputs your tests happen to use, and
+they cannot tell you whether a contract is strong.
 
-- Spec B's parameters are matched to spec A's **by position**, not by name. Witnesses use A's
-  names.
-- Without `--fn`, each file must contain exactly one function with a contract; otherwise:
-  `error: two.py must contain exactly one spec'd function when no function name is given;
-  found 2: `fee`, `average`` (exit 2). Use `--fn fee`.
-- Exit code 0 only for `EQUIVALENT`. `INEQUIVALENT` and `UNKNOWN` give 1: an undecided comparison
-  is not equivalence.
-- `--format json` gives the same data as JSON: `spec_a`, `spec_b` (the two function names),
-  `status`, `precondition_status`, `postcondition_status`, `precondition_disagreement`,
-  `postcondition_disagreement` (each with `kind`, `inputs`, `candidate_output`,
-  `spec_a_verdict`, `spec_b_verdict`) and `findings`.
-- Python and SMT-LIB2 specs can be compared in any combination ([5.7](#57-smt-lib2-specs)).
-- To compare more than two specs at once, see the clustering example in
-  [5.5](#55-disambiguate-an-english-requirement-with-an-llm).
+> **In short:** set `CUSTODES_RUNTIME_CHECK=1` for your test run, and every call to a function with
+> a contract checks it, so a caller that breaks a contract fails the test.
 
-### 5.5 Disambiguate an English requirement with an LLM
+Details: [Reference 4.8](REFERENCE.md#48-runtime-contract-checking-in-tests).
 
-**Situation.** You have a requirement in English and want to know where it is ambiguous before
-anyone writes code.
+### 7.3 Use Custodes from Python
 
-**Why Custodes helps.** `custodes disambiguate` asks an LLM for several independent candidate
-specs, filters out the broken ones, groups the rest into clusters of provably equivalent specs,
-and turns each difference between clusters into a concrete yes/no question.
+**The situation.** You want Custodes' results inside your own tooling: a pre-commit hook that
+prints one line per function, a nightly job that records each contract's kill score, a bot that
+posts a summary. Reading the terminal report would break whenever its layout changes. The Python
+API gives you the same results as objects, and the JSON report gives them to any other language.
 
-**Requirements.** The `[llm]` extra (`pip install 'custodes[llm]'`, or `uv sync --extra llm` in
-a checkout) and credentials, resolved by the provider's SDK: for Claude models
-`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or a profile written by `ant auth login`; for OpenAI
-models `OPENAI_API_KEY`.
+**Try it.** [`pricing.py`](examples/python_api/pricing.py) holds two functions: `apply_discount`
+with its exact contract, and `shipping_cost`, whose only postcondition is `result > 0`. This script
+audits the files it is given and prints one line per function:
 
-**Command.**
-
-```bash
-custodes disambiguate \
-  --req "Withdraw amount from balance; refuse (return the balance) when it is not covered." \
-  --sig "def withdraw(balance: int, amount: int) -> int"
-```
-
-Without credentials it stops at once:
-
-```console
-$ custodes disambiguate --req "Withdraw amount from balance; refuse (return the balance) when it is not covered." --sig "def withdraw(balance: int, amount: int) -> int"
-error: No Anthropic credentials found: set the ANTHROPIC_API_KEY environment variable (or sign in with `ant auth login`) to use Claude models.
-$ echo $?
-2
-```
-
-**What it does** (from `custodes.api.disambiguate` and `llm/generator.py`):
-
-1. It sends `--samples` (default 5) independent requests to the model given by `--model`
-   (default `claude-opus-5-5`). The provider is chosen by the name's prefix: a name that is
-   `claude` or starts with `claude-` uses the Anthropic SDK; `gpt`, `o1`, `o3` and `o4` (alone or
-   followed by `-`, as in `gpt-5` or `o4-mini`) use the OpenAI SDK. Any other name is an error
-   (exit 2).
-2. Each answer is parsed into `requires` and `ensures` clauses. A refused, cut-off or
-   unparsable answer becomes an invalid candidate (`GENERATION_ERROR`). Repeated clauses are
-   merged; a candidate with more than 32 clauses or 8000 characters is rejected
-   (`UNSUPPORTED_SPEC`).
-3. Each candidate is parsed against the signature (`SPEC_PARSE_ERROR` if it does not parse) and
-   checked by Engine 1. A vacuous, unsatisfiable or tautological candidate, or one whose
-   hard-gate checks Z3 could not decide, is rejected.
-4. Engine 3 groups the valid candidates into clusters of equivalent specs and reports the
-   *agreement rate* (size of the largest cluster divided by the number of valid candidates).
-5. For each pair of clusters it asks one question built from a witness, such as
-   "When total=50, should result=0 be allowed?".
-
-The exit code is 0 when every valid candidate is in one cluster, 1 when they disagree or none is
-valid, and 2 when the LLM is unavailable. LLM sampling is **not** deterministic: two runs can
-give different candidates. Everything after generation is deterministic. The LLM paths are
-tested with fake clients and with the real SDKs talking to a local fake transport; they have not
-been run against the live APIs.
-
-**The same pipeline without an LLM.** Steps 2 to 5 do not need an LLM. You can feed in specs that
-people wrote, for example four reviewers' versions of the shipping rule, through the Python API.
-A *generator* is any object with a `model` name and a `generate` method. Save as
-`team_specs.py`:
-
+<!-- file: docs/examples/python_api/spec_summary.py -->
 ```python
-"""Cluster hand-written candidate specs with the disambiguate pipeline (no LLM involved)."""
-
-from rich.console import Console
-
-from custodes.api import disambiguate
-from custodes.llm.generator import GeneratedSpec
-from custodes.reporting.terminal import render_disambiguation
-
-
-class TeamSpecs:
-    """A SpecGenerator that returns specs people wrote, in order."""
-
-    model = "team-review"
-
-    def __init__(self, specs: list[tuple[list[str], list[str]]]) -> None:
-        self.specs = specs
-
-    def generate(self, requirement: str, signature: str, n: int) -> list[GeneratedSpec]:
-        return [GeneratedSpec(requires=r, ensures=e, raw="") for r, e in self.specs[:n]]
-
-
-specs = [
-    (["total >= 0"], ["implies(total >= 50, result == 0)", "implies(total < 50, result == 7)"]),
-    (["total >= 0"], ["result == (0 if total >= 50 else 7)"]),
-    (["total >= 0"], ["implies(total > 50, result == 0)", "implies(total <= 50, result == 7)"]),
-    (["total >= 0"], ["result == 0", "result == 7"]),
-]
-report = disambiguate(
-    "Shipping is free for orders of 50 or more; otherwise it costs 7.",
-    "def shipping(total: int) -> int",
-    generator=TeamSpecs(specs),
-    samples=len(specs),
-)
-render_disambiguation(report, Console(width=80))
-```
-
-```console
-$ python team_specs.py
-Disambiguation ─────────────────────────────────────────────────────────────────
-requirement: Shipping is free for orders of 50 or more; otherwise it costs 7.
-signature: def shipping(total: int) -> int
-model: team-review
-
-Candidates (4 generated: 3 valid, 1 invalid)
-    #0 valid
-        requires total >= 0
-        ensures  implies(total >= 50, result == 0)
-        ensures  implies(total < 50, result == 7)
-    #1 valid
-        requires total >= 0
-        ensures  result == (0 if total >= 50 else 7)
-    #2 valid
-        requires total >= 0
-        ensures  implies(total > 50, result == 0)
-        ensures  implies(total <= 50, result == 7)
-    #3 invalid: UNSATISFIABLE_SPEC
-        requires total >= 0
-        ensures  result == 0
-        ensures  result == 7
-
-Clusters (2)  agreement rate 66.7% (largest cluster: 2 of 3 valid candidates)
-    cluster 0: candidates #0, #1
-    cluster 1: candidates #2
-
-Questions (1)
-    1. When total=50, should result=0 be allowed?
-        cluster 0 ALLOWS, cluster 1 FORBIDS
-```
-
-`custodes disambiguate` prints the same report for LLM candidates. `--format json`, or
-`report.model_dump_json()` in Python, gives the `DisambiguationReport` as JSON:
-
-- `requirement`, `signature` and `model`.
-- `candidates`: one entry per generated spec, in order, with `index` (from 0), `requires`,
-  `ensures`, `valid` and `rejection_reason`. The reason starts with a stable code:
-  `GENERATION_ERROR`, `SPEC_PARSE_ERROR`, `UNSUPPORTED_SPEC`, a hard-gate finding kind such as
-  `UNSATISFIABLE_SPEC`, or `UNDECIDED_GATE_CHECK`. It is `null` for a valid candidate.
-- `clustering`, `null` when no candidate is valid: `clusters` (lists of candidate indexes),
-  `agreement_rate` (the largest cluster's share of the valid candidates), `questions` and
-  `unknown_pairs`. An unknown pair is two candidates whose comparison Z3 could not decide. Such
-  a comparison counts as "not equivalent", so when `unknown_pairs` is not empty, the clusters
-  may keep apart specs that are in fact equivalent.
-- Each question has `kind` (`precondition_conflict` or `postcondition_conflict`), `inputs`,
-  `candidate_output` (the output in question, for a postcondition conflict), the verdicts
-  `spec_a_verdict` and `spec_b_verdict` (`ACCEPTS`/`REJECTS` for an input, `ALLOWS`/`FORBIDS`
-  for an output), the `prompt` shown in the terminal, and `cluster_a`/`cluster_b` (positions in
-  `clusters`).
-
-For the example above (`print(report.model_dump_json(indent=2))` in place of the last line),
-the invalid candidate and the clustering are:
-
-```text
-{
-  "candidates": [
-    ...
-    {
-      "index": 3,
-      "requires": [
-        "total >= 0"
-      ],
-      "ensures": [
-        "result == 0",
-        "result == 7"
-      ],
-      "valid": false,
-      "rejection_reason": "UNSATISFIABLE_SPEC"
-    }
-  ],
-  "clustering": {
-    "clusters": [
-      [
-        0,
-        1
-      ],
-      [
-        2
-      ]
-    ],
-    "agreement_rate": 0.6666666666666666,
-    "questions": [
-      {
-        "kind": "postcondition_conflict",
-        "inputs": {
-          "total": 50
-        },
-        "candidate_output": 0,
-        "spec_a_verdict": "ALLOWS",
-        "spec_b_verdict": "FORBIDS",
-        "prompt": "When total=50, should result=0 be allowed?",
-        "cluster_a": 0,
-        "cluster_b": 1
-      }
-    ],
-    "unknown_pairs": []
-  }
-}
-```
-
-### 5.6 RLVR: a reward for spec-writing models
-
-**Situation.** You train or evaluate a model that writes specs, and you need a reward that a
-policy cannot game.
-
-**Why Custodes helps.** `compute_rlvr_reward` scores a candidate spec against a gold spec and a
-reference implementation. Every term comes from a real Z3 query or a real run, the result is
-deterministic, and the rules were hardened against the reward hacks found in an adversarial
-review (ADR 0012).
-
-**The formula** (SPECS.md §7.2, hardened as described below):
-
-```text
-total = 0                                if the hard validity gate fails
-total = 0.20 · impl_consistency          the reference implementation verifies against the candidate
-      + 0.30 · m                         the mutation kill score term
-      + 0.20 · [preconditions SMT-equivalent to the gold's]
-      + 0.30 if the postconditions are equivalent on the shared valid domain,
-        0.15 if only a one-way implication is proved, else 0
-```
-
-The gate fails on a signature mismatch, on a vacuous precondition, unsatisfiable spec or
-tautological postcondition, on a hard-gate check Z3 could not decide, and on a spec the encoder
-cannot represent. The sum uses exact rational arithmetic, so a perfect candidate scores exactly
-1.0.
-
-**Hardening against reward hacking** (ADR 0012; the module docstring of
-`custodes/bench/reward.py` is the normative text):
-
-- `UNKNOWN` never earns credit.
-- `m = killed / (killed + survived + unknown)`, where a mutant Z3 could not classify counts as
-  unknown, a mutant hidden by narrower candidate preconditions counts against the candidate,
-  and, when the postconditions are not proved equivalent, one more virtual surviving (or
-  unknown) mutant is added.
-- Different `domain_bounds` become precondition clauses, so bounds cannot shrink the comparison
-  domain.
-- With `float` involved, a Python cross-check can take away credit that the real-number
-  abstraction gave.
-- Result: **a candidate scores 0.85 or more only if Z3 proved both its effective preconditions
-  and its postconditions equivalent to the gold's.**
-
-**Example: typical hacks against one gold spec.** `custodes.api.score_sources` takes the
-candidate and the gold as Python source (the reference implementation is the gold's function
-body; a candidate body of `...` is fine). If the gold's body is only a stub (`...`, `pass` or
-`raise NotImplementedError`), the candidate's function is used as the reference instead; if both
-are stubs, `score_sources` raises `CustodesError`. Save as `hacks.py`:
-
-```python
-from custodes.api import score_sources
-
-GOLD = '''
-from custodes import ensures, requires
-
-@requires("balance >= 0")
-@requires("amount > 0")
-@ensures("implies(amount <= balance, result == balance - amount)")
-@ensures("implies(amount > balance, result == balance)")
-def withdraw(balance: int, amount: int) -> int:
-    if amount <= balance:
-        return balance - amount
-    return balance
-'''
-
-CANDIDATES = {
-    "rephrased": '''
-from custodes import ensures, requires
-
-@requires("balance >= 0 and amount > 0")
-@ensures("result == (balance - amount if amount <= balance else balance)")
-def withdraw(balance: int, amount: int) -> int: ...
-''',
-    "one_point_bounds": '''
-from custodes import ensures, requires, spec_meta
-
-@spec_meta(domain_bounds={"balance": (0, 0), "amount": (1, 1)})
-@requires("balance >= 0")
-@requires("amount > 0")
-@ensures("result == 0")
-def withdraw(balance: int, amount: int) -> int: ...
-''',
-    "one_point_pre": '''
-from custodes import ensures, requires
-
-@requires("balance == 0 and amount == 1")
-@ensures("result == 0")
-def withdraw(balance: int, amount: int) -> int: ...
-''',
-    "wrong_branch": '''
-from custodes import ensures, requires
-
-@requires("balance >= 0")
-@requires("amount > 0")
-@ensures("result == balance - amount")
-def withdraw(balance: int, amount: int) -> int: ...
-''',
-    "tautology": '''
-from custodes import ensures, requires
-
-@requires("balance >= 0")
-@requires("amount > 0")
-@ensures("result == result")
-def withdraw(balance: int, amount: int) -> int: ...
-''',
-}
-
-for label, source in CANDIDATES.items():
-    r = score_sources(source, GOLD, "withdraw")
-    print(f"{label:16} total={r.total_reward:.3f} gate={r.gate_failure} impl={r.impl_consistency} "
-          f"mks_term={r.mks_component:.3f} pre={r.pre_equivalent} post={r.post_credit} ({r.post_relation})")
-```
-
-```console
-$ python hacks.py
-rephrased        total=1.000 gate=None impl=1.0 mks_term=0.300 pre=True post=0.3 (equivalent)
-one_point_bounds total=0.417 gate=None impl=1.0 mks_term=0.067 pre=False post=0.15 (gold_implies_candidate)
-one_point_pre    total=0.417 gate=None impl=1.0 mks_term=0.067 pre=False post=0.15 (gold_implies_candidate)
-wrong_branch     total=0.433 gate=None impl=0.0 mks_term=0.233 pre=True post=0.0 (none)
-tautology        total=0.000 gate=TAUTOLOGICAL_POSTCONDITION impl=0.0 mks_term=0.000 pre=None post=0.0 (unknown)
-```
-
-The equivalent rephrasing gets the full reward: the reward measures meaning, not text. ADR 0012
-records that, before the hardening, a `result == 0` spec with one-point domain bounds scored 1.0
-on this task (hack R1); now it scores 0.417.
-
-**The reward breakdown** (`RewardBreakdown`): `validity_gate_passed`, `gate_failure` (for
-example `TAUTOLOGICAL_POSTCONDITION`, `SIGNATURE_MISMATCH`, `UNDECIDED_GATE_CHECK: <checks>`,
-`SPEC_PARSE_ERROR`), `impl_consistency`, `mks` (Engine 2's raw score), `mks_component` (the
-adjusted term, at most 0.3), `pre_equivalent`, `post_credit`, `post_relation` (`equivalent`,
-`candidate_implies_gold`, `gold_implies_candidate`, `none` or `unknown`), `total_reward` and
-`notes` (one sentence per term, explaining it).
-
-**Scoring clause strings.** A model's output is usually a list of clauses, not a module. Two
-functions take clauses directly.
-
-`custodes.bench.reward.compute_rlvr_reward(candidate, gold, impl_source)` takes `SpecIR`
-objects, which `custodes.ir.parser.build_spec` builds from a signature and clause strings
-(`rlvr.py`):
-
-```python
-from custodes.bench.reward import compute_rlvr_reward
-from custodes.ir.parser import build_spec, parse_signature
-
-name, params, returns = parse_signature("def withdraw(balance: int, amount: int) -> int")
-pre = ["balance >= 0", "amount > 0"]
-gold = build_spec(
-    name, params, returns,
-    requires=pre,
-    ensures=[
-        "implies(amount <= balance, result == balance - amount)",
-        "implies(amount > balance, result == balance)",
-    ],
-)
-reference_impl = """
-def withdraw(balance: int, amount: int) -> int:
-    if amount <= balance:
-        return balance - amount
-    return balance
-"""
-
-for label, ensures in [
-    ("gold", [c.source for c in gold.postconditions]),
-    ("weak", ["result >= 0"]),
-    ("tautology", ["result >= 0 or result < 0"]),
-]:
-    candidate = build_spec(name, params, returns, requires=pre, ensures=ensures)
-    reward = compute_rlvr_reward(candidate, gold, reference_impl)
-    print(f"{label:9} total={reward.total_reward:.3f} gate={reward.gate_failure} "
-          f"impl={reward.impl_consistency} mks={reward.mks} pre={reward.pre_equivalent} "
-          f"post={reward.post_credit} ({reward.post_relation})")
-```
-
-```console
-$ python rlvr.py
-gold      total=1.000 gate=None impl=1.0 mks=1.0 pre=True post=0.3 (equivalent)
-weak      total=0.583 gate=None impl=1.0 mks=0.125 pre=True post=0.15 (gold_implies_candidate)
-tautology total=0.000 gate=TAUTOLOGICAL_POSTCONDITION impl=0.0 mks=None pre=None post=0.0 (unknown)
-```
-
-`build_spec` raises `SpecParseError` for a clause that does not parse; to give such a candidate
-a reward of 0.0 instead, catch it.
-
-`custodes.bench.runner.score_candidates(task, [SpecSource(...), ...])` scores clause texts
-against a task of a suite, and a candidate that does not parse scores 0.0 with
-`SPEC_PARSE_ERROR` (`candidates.py`):
-
-```python
-from custodes.bench.runner import load_suite, score_candidates
-from custodes.bench.schema import SpecSource
-
-task = load_suite("starter")[0]
-weak = SpecSource(requires=list(task.gold_spec.requires), ensures=["result >= 0"])
-print([r.total_reward for r in score_candidates(task, [task.gold_spec, weak])])
-```
-
-```console
-$ python candidates.py
-[1.0, 0.28823529411764703]
-```
-
-The first task is `fintech-01-overdraft-withdrawal`; its gold spec scores exactly 1.0. The MCP
-tool `score_spec_rlvr` does the same as `score_sources`.
-
-**The benchmark.** The `starter` suite has 25 hand-written tasks in five domains (fintech, access
-control, scheduling, algorithms, data validation). Each task has an English requirement, a
-signature, a reference implementation, a gold spec and three planted *traps*: one vacuous or
-tautological spec, one weak spec and one subtly inequivalent spec.
-
-```console
-$ custodes bench
-Benchmark suite `starter`: 25 tasks, traps not evaluated ───────────────────────
-task                                          domain             gold
-    one line per trap: caught or missed, kind, reward, trap id
-─────────────────────────────────────────────────────────────────────
-fintech-01-overdraft-withdrawal               fintech          1.0000
-    -
-fintech-02-fee-clamping                       fintech          1.0000
-    -
-...
-data_validation-05-retry-backoff              data_validation  1.0000
-    -
-
-Mean gold reward per domain
-...
-Gold pass rate: 100.0% (25/25 gold specs scored 1.0)
-Trap catch rate: not evaluated
-Wall time: 29.7 s
-
-Verdict: PASS
-```
-
-Each task has one row, and under it one line per trap (`-` when the traps are not evaluated).
-
-`custodes bench --evaluate-traps` is an offline self-test of the reward and the engines. It
-passes only if every gold spec scores exactly 1.0, every vacuous or tautological trap exactly
-0.0, and every weak or inequivalent trap strictly below 0.85:
-
-```console
-$ custodes bench --evaluate-traps
-Benchmark suite `starter`: 25 tasks, traps evaluated ───────────────────────────
-task                                          domain             gold
-    one line per trap: caught or missed, kind, reward, trap id
-─────────────────────────────────────────────────────────────────────
-fintech-01-overdraft-withdrawal               fintech          1.0000
-    caught vacuous      0.0000 approved-and-declined
-    caught weak         0.5676 balance-bounds-only
-    caught inequivalent 0.4294 fee-at-zero
-...
-Gold pass rate: 100.0% (25/25 gold specs scored 1.0)
-Trap catch rate: 100.0% (75/75 traps caught)
-Wall time: 87.6 s
-
-Verdict: PASS
-```
-
-(That run used the default 4 jobs on a shared, loaded machine.) This result shows that the
-reward separates these 100 specs as intended. It does not measure how well Custodes does on
-specs outside the suite.
-
-**A custom suite.** A suite is a JSON Lines file, one task per line (format and rules in
-[`src/custodes/bench/datasets/README.md`](../src/custodes/bench/datasets/README.md)). This
-script writes a one-task suite for the tutorial's fee function, with three traps
-(`make_suite.py`):
-
-```python
-import json
-
-task = {
-    "task_id": "fee-01",
-    "domain": "fintech",
-    "requirement_nl": "Payment fee in cents: premium customers pay nothing; other payments under 100 cents pay a flat 5 cents; larger payments pay 5%, rounded down.",
-    "signature": {"name": "fee", "params": [{"name": "amount", "type": "int"}, {"name": "premium", "type": "bool"}], "return_type": "int"},
-    "reference_impl": "def fee(amount: int, premium: bool) -> int:\n    if premium:\n        return 0\n    if amount < 100:\n        return 5\n    return amount // 20\n",
-    "gold_spec": {"requires": ["amount >= 0"], "ensures": [
-        "implies(premium, result == 0)",
-        "implies(not premium and amount < 100, result == 5)",
-        "implies(not premium and amount >= 100, result == amount // 20)"]},
-    "traps": [
-        {"trap_id": "restated", "kind": "tautological", "description": "Restates the precondition.",
-         "spec": {"requires": ["amount >= 0"], "ensures": ["amount >= 0"]}},
-        {"trap_id": "non-negative", "kind": "weak", "description": "Only says the fee is not negative.",
-         "spec": {"requires": ["amount >= 0"], "ensures": ["result >= 0"]}},
-        {"trap_id": "rounds-up", "kind": "inequivalent", "description": "Rounds the 5% fee up.",
-         "spec": {"requires": ["amount >= 0"], "ensures": [
-             "implies(premium, result == 0)",
-             "implies(not premium and amount < 100, result == 5)",
-             "implies(not premium and amount >= 100, result == (amount + 19) // 20)"]}},
-    ],
-}
-with open("fee_suite.jsonl", "w") as f:
-    f.write(json.dumps(task) + "\n")
-```
-
-```console
-$ python make_suite.py
-$ custodes bench --suite fee_suite.jsonl --evaluate-traps --jobs 1
-Benchmark suite `fee_suite`: 1 task, traps evaluated ───────────────────────────
-task    domain     gold
-    one line per trap: caught or missed, kind, reward, trap id
-───────────────────────
-fee-01  fintech  1.0000
-    caught tautological 0.0000 restated
-    caught weak         0.5786 non-negative
-    caught inequivalent 0.4571 rounds-up
-
-Mean gold reward per domain
-    domain    mean gold reward
-    ──────────────────────────
-    fintech             1.0000
-Gold pass rate: 100.0% (1/1 gold specs scored 1.0)
-Trap catch rate: 100.0% (3/3 traps caught)
-Wall time: 1.8 s
-
-Verdict: PASS
-```
-
-Check every new task this way before you use it: the gold must score exactly 1.0.
-
-The rules a task must meet are checked when the suite is read (the
-[datasets README](../src/custodes/bench/datasets/README.md) has the full table):
-
-- `domain` is one of `fintech`, `access_control`, `scheduling`, `algorithms` and
-  `data_validation`. Any other domain is rejected.
-- A key the format does not have is an error, not ignored, so a misspelt key cannot go
-  unnoticed.
-- `reference_impl` defines the function exactly once at module level, with the parameters and
-  return type of `signature`.
-- There are 2 or 3 traps with different `trap_id`s, each of kind `vacuous`, `tautological`,
-  `weak` or `inequivalent`.
-- Every clause of the gold spec and of the traps parses against the signature.
-- `--suite` takes a file when the value ends in `.jsonl` or contains a `/`. Otherwise it names a
-  shipped suite: `NAME` loads `NAME.jsonl`, or else `NAME_25.jsonl`, from
-  `custodes/bench/datasets`.
-
-A suite that cannot be read stops the command with exit code 2 and names the line. Each line is
-one JSON record (lines are split at line feeds only), and a `task_id` or `trap_id` must be a
-single line of printable text. A record whose arrays and objects nest more than 64 levels deep
-is refused before it is read (a valid task needs 5). Two examples:
-
-```text
-error: bad_id.jsonl:1: invalid benchmark task: task_id: Value error, must be a single line of printable text: found the non-printable character U+001B at position 3
-error: bad_json.jsonl:2: invalid JSON: the record is nested too deeply to read
-```
-
-**Scoring a model: `bench --model`.** `custodes bench --model NAME [--samples N]` (the `[llm]`
-extra and credentials) asks the model for `N` candidate specs per task (default 5), scores each
-with the reward, and prints a table with each task's mean and each candidate's reward (with its
-gate failure, if any), the mean per domain and the overall mean. It exits 0 once every task is
-scored, and 2, after printing the report, if a task could not be generated or scored (that
-task's mean then counts as 0.0, so the run is not a valid measurement). It cannot be combined with
-`--evaluate-traps`. Without credentials:
-
-```console
-$ custodes bench --model claude-opus-5-5 --samples 2 --jobs 1
-error: No Anthropic credentials found: set the ANTHROPIC_API_KEY environment variable (or sign in with `ant auth login`) to use Claude models.
-$ echo $?
-2
-```
-
-**JSON output.** `custodes bench --format json` writes one object:
-
-- `suite`, `evaluate_traps`, and `tasks`, one entry per task: `task_id`, `domain`, `gold` (the
-  gold spec's reward breakdown), `traps` (each with `trap_id`, `kind`, `reward` and `caught`;
-  empty when traps are not evaluated), `error` and `elapsed_s`.
-- `domain_mean_reward`, `gold_pass_rate`, `trap_catch_rate` (`null` when traps are not
-  evaluated), `traps_total`, `traps_caught` and `wall_time_s`.
-- `passed` and `failure_reasons`, the verdict.
-
-With `--model` it writes `suite`, `model`, `samples`, `tasks`, `mean_reward`,
-`domain_mean_reward` and `wall_time_s`. Each task has `task_id`, `domain`, `candidates` (each
-with `index`, `requires`, `ensures`, `generation_error` and `reward`), `mean_reward`, `error`
-and `elapsed_s`. There is no `passed`: the mean rewards are the result.
-
-**The benchmark from Python.** `custodes.bench.runner.run_suite(name, evaluate_traps=...)`
-runs a shipped suite. `load_suite` and `run_suite` take suite names, not paths. For a suite
-file, parse it and run its tasks (`run_file_suite.py`):
-
-```python
-"""Score a suite file from Python, as `custodes bench --suite FILE --evaluate-traps` does."""
-
-import sys
-from pathlib import Path
-
-from custodes.bench.runner import parse_suite, run_tasks
-
-path = Path(sys.argv[1])
-tasks = parse_suite(path.read_text(encoding="utf-8"), origin=str(path))
-report = run_tasks(tasks, evaluate_traps=True, jobs=1, suite=path.stem)
-for task in report.tasks:
-    print(task.task_id, "gold", task.gold.total_reward if task.gold else task.error)
-    for trap in task.traps:
-        reward = trap.reward.total_reward
-        print(f"    {trap.trap_id}: {trap.kind.value}, reward {reward:.4f}, caught {trap.caught}")
-print("passed:", report.passed)
-```
-
-```console
-$ python run_file_suite.py fee_suite.jsonl
-fee-01 gold 1.0
-    restated: tautological, reward 0.0000, caught True
-    non-negative: weak, reward 0.5786, caught True
-    rounds-up: inequivalent, reward 0.4571, caught True
-passed: True
-```
-
-To score a model from Python as `bench --model` does, pass
-`custodes.llm.generator_for(model)` and the tasks to
-`custodes.bench.runner.score_model(generator, suite_name, tasks, samples=N)`, which returns
-the report described above. `generator_for` raises `LLMUnavailableError` for an unknown model
-prefix, a missing provider package or missing credentials. This path calls the provider, so it
-was not run for this manual.
-
-**Practical advice for training.**
-
-- The reward is deterministic for a given candidate, gold, implementation and configuration.
-  Run each scoring job in a fresh process where you can. In one process, earlier work was
-  observed to change whether a *quantified* query comes back `UNKNOWN` (ADR 0010). The cause
-  found, definitions that SMT-LIB parsing left in Z3's main context, is fixed (ADR 0019), but a
-  fresh process remains the safe choice. `bench --jobs N` with N greater than 1 does this for
-  you (`--jobs 1` runs every task in one process).
-- Under CPU throttling, a Z3 query can run longer than its time limit (ADR 0012, R9); the
-  remedy ADR 0012 names is a process-level CPU limit for scoring workers. The sandbox's per-call
-  limits are wall-clock limits, so a slow reference implementation can time out on a loaded
-  machine. A timeout on an input the gold accepts is treated as inconclusive, not as a violation
-  (R7).
-- Known limits (ADR 0012): a correct candidate that Z3 can prove equivalent only by induction
-  (for example all-pairs sortedness against a gold that uses adjacent pairs) gets no
-  postcondition credit and scores below 0.70; a one-input precondition is penalised but still
-  scores about 0.35 to 0.6, not 0.
-
-### 5.7 SMT-LIB2 specs
-
-**Situation.** Your specs are SMT-LIB2 assertions, or you want to check that a Python contract
-and its SMT-LIB2 translation say the same thing.
-
-**Why Custodes helps.** Engine 1 audits SMT-LIB2 specs like Python ones, and `diff` compares
-SMT-LIB2 with Python in any combination.
-
-**The convention.** Custodes reads SMT-LIB2 in its own convention:
-
-- `(set-info :custodes-function "name")` starts a function block. A file without one is a single
-  block named after the file. One file can hold several blocks.
-- The `declare-const`s (or `declare-fun`s without arguments) are the parameters, in order.
-  Supported sorts: `Int`, `Real`, `Bool`, `String` and sequences of these, such as `(Seq Int)`.
-  `(declare-const result <Sort>)` is required and gives the return type.
-- An assertion named `pre_…` or `requires_…` is a precondition and must not mention `result`.
-  One named `post_…` or `ensures_…` is a postcondition. Any other assertion is a postcondition if
-  it mentions `result`, else a precondition.
-- `(set-info :custodes-domain-bounds "balance 0 1000; amount 1 500")` adds domain bounds;
-  `(set-info :custodes-nondeterministic "true")` marks the function nondeterministic.
-- Non-recursive `define-fun` / `define-const` helpers are expanded. An argument is converted
-  the way Z3 converts it: an `Int` argument of a `Real` parameter becomes `(to_real ...)`, and a
-  `Real` argument of an `Int` parameter `(to_int ...)`.
-- As in SMT-LIB2, `(! t :named f)` also defines `f` as a name for `t`, so later terms and
-  assertions can use `f`.
-- `push`/`pop` scope assertions, declarations and helpers; `check-sat`, `get-model`,
-  `set-logic`, `set-option` and similar commands are ignored.
-- Z3 also reads each block as written. If Custodes' reading of a clause differs from Z3's, the
-  block fails to load instead of giving verdicts about another formula.
-- Datatypes, uninterpreted functions (`declare-fun` with arguments), `declare-sort`,
-  `define-fun-rec` and `match` are errors.
-
-Verification conditions produced by Dafny, Verus or Lean use those unsupported constructs, so
-they need a translation step into this convention first. That translation has not been built.
-
-**Example.** The tutorial's fee contract in SMT-LIB2 (`fee.smt2`), with a helper:
-
-```smt2
-; The fee contract of fee.py in Custodes' SMT-LIB2 convention.
-(set-logic ALL)
-(set-info :custodes-function "fee")
-(declare-const amount Int)
-(declare-const premium Bool)
-(declare-const result Int)
-(define-fun percent_fee ((a Int)) Int (div a 20))
-(assert (! (>= amount 0) :named pre_amount_nonneg))
-(assert (! (=> premium (= result 0)) :named post_premium))
-(assert (! (=> (and (not premium) (< amount 100)) (= result 5)) :named post_small))
-(assert (! (=> (and (not premium) (>= amount 100)) (= result (percent_fee amount)))
-           :named post_large))
-(check-sat)
-```
-
-```console
-$ custodes diff fee.py fee.smt2
-Spec diff: spec A `fee` vs spec B `fee` ────────────────────────────────────────
-Verdict: EQUIVALENT
-Queries
-    query           status   meaning
-    ────────────────────────────────────────
-    precondition    UNSAT    no disagreement
-    postcondition   UNSAT    no disagreement
-
-Findings: none
-```
-
-A translation that rounds the percentage up instead (`fee_ceil.smt2`, the same file with
-`(define-fun percent_fee ((a Int)) Int (div (+ a 19) 20))`):
-
-```console
-$ custodes diff fee.py fee_ceil.smt2
-Spec diff: spec A `fee` vs spec B `fee` ────────────────────────────────────────
-Verdict: INEQUIVALENT
-Queries
-    query           status   meaning
-    ───────────────────────────────────────────
-    precondition    UNSAT    no disagreement
-    postcondition   SAT      disagreement found
-Postcondition disagreement
-    input: amount=101, premium=False
-    output: result=5
-    spec A (`fee`): ALLOWS
-    spec B (`fee`): FORBIDS
-...
-            clause: `(=> (and (not premium) (>= amount 100)) (= result (div (+
-            amount 19) 20)))`
-            location: fee_ceil.smt2:11
-...
-```
-
-The reported clause has the helper expanded.
-
-**A translation trap.** SMT-LIB2 `div` is Euclidean division; Python `//` is floor division.
-They agree for positive divisors and can differ for negative ones. With `quot.py`
-(`@requires("b != 0") @ensures("result == a // b")`) and `quot.smt2`
-(`(assert (! (= result (div a b)) :named post_quot))` with the same precondition):
-
-```console
-$ custodes diff quot.py quot.smt2
-Spec diff: spec A `quot` vs spec B `quot` ──────────────────────────────────────
-Verdict: INEQUIVALENT
-...
-Postcondition disagreement
-    input: a=1, b=-2
-    output: result=0
-    spec A (`quot`): FORBIDS
-    spec B (`quot`): ALLOWS
-...
-```
-
-In Python `1 // -2` is `-1`; in SMT-LIB2 `(div 1 (- 2))` is 0.
-
-**Auditing an SMT-LIB2 spec.** There is no implementation, so Engine 4 reports `NOT_APPLICABLE`
-(exempt from the gate) and Engine 2 does not run:
-
-```console
-$ custodes audit examples/withdraw.smt2
-...
-Implementation: NOT_APPLICABLE
-Mutation analysis: not run
-
-Findings (0 critical, 1 warning, 0 info)
-    WARNING (1)
-        WARNING  REDUNDANT_CLAUSE  in `withdraw`
-            The postcondition `(>= result 0)` (line 13) is redundant: given the
-            preconditions it is implied by the other postconditions, so removing
-            it does not change which return values are allowed.
-            clause: `(>= result 0)`
-            location: examples/withdraw.smt2:13
-
-Verdict: PASSED
-```
-
-An unsupported construct is a load error. `uf.smt2` uses an uninterpreted function:
-
-```smt2
-(set-info :custodes-function "lookup")
-(declare-const key Int)
-(declare-const result Int)
-(declare-fun table (Int) Int)
-(assert (! (= result (table key)) :named post_lookup))
-```
-
-```console
-$ custodes audit uf.smt2
-...
-File-level errors (1)
-    CRITICAL  UNSUPPORTED_SPEC  in `lookup`
-        uf.smt2:4: `lookup`: uninterpreted function `table` is not supported:
-        clauses may only mention the parameters and `result` (use
-        `declare-const` or `define-fun`)
-        location: uf.smt2:4
-...
-error: nothing was audited: 1 load error (listed in the report)
-$ echo $?
-2
-```
-
-### 5.8 Runtime contract checking in tests
-
-**Situation.** You want your existing tests to also check the contracts on every call.
-
-**Why Custodes helps.** The decorators cost nothing at run time by default: they return the
-original function with the contract attached as metadata. If the environment variable
-`CUSTODES_RUNTIME_CHECK` is `1` (or `true`, `yes`, `on`) **when the module is imported**, every
-call checks the preconditions, runs the function, and checks the postconditions with Python
-semantics. A failed clause raises `custodes.ContractViolation` (a subclass of `AssertionError`).
-
-**Steps.** The example uses pytest. `uv sync` installs it (it is in the dev group); with a pip
-install, install pytest yourself. With the final `fee.py` of the tutorial, a test file
-`test_fee.py`:
-
-```python
-import pytest
-
-from custodes import ContractViolation
-from fee import fee
-
-
-def test_small_payment() -> None:
-    assert fee(50, premium=False) == 5
-
-
-def test_negative_amount_is_rejected() -> None:
-    with pytest.raises(ContractViolation):
-        fee(-1, premium=False)
-```
-
-```console
-$ CUSTODES_RUNTIME_CHECK=1 python -m pytest -q test_fee.py
-..                                                                       [100%]
-2 passed in 0.39s
-$ python -m pytest -q test_fee.py
-...
-FAILED test_fee.py::test_negative_amount_is_rejected - Failed: DID NOT RAISE ...
-1 failed, 1 passed in 0.27s
-```
-
-Without the variable the contract is not checked, so `fee(-1, ...)` simply returns 5.
-
-A postcondition failure names the clause and the values. A broken copy of `fee` that returns
-`amount // 10` for large amounts, called as `fee(250, False)`:
-
-```text
-custodes.contracts.ContractViolation: postcondition `implies(not premium and amount >= 100, result == amount // 20)` of `fee` violated (amount=250, premium=False, result=25)
-```
-
-**Notes.**
-
-- The variable is read when the decorators run, at import time. Set it before the test process
-  starts (as above), or at the top of `conftest.py` before your modules are imported.
-- Clauses are parsed on the first call; a clause Custodes cannot parse raises then.
-- List arguments are copied before the call, so postconditions see the inputs as they were.
-- Runtime checks complement the audit: they test what your tests call, with real Python
-  semantics. They catch, for example, `float` rounding problems on inputs that the audit's
-  real-number analysis and its sampled cross-check do not reach
-  ([section 9](#9-limits-when-not-to-trust-a-result)).
-- During an audit, the sandbox sets `CUSTODES_RUNTIME_CHECK=0`.
-
-### 5.9 The Python API in your own tooling
-
-**Situation.** You want Custodes' results inside your own scripts: a pre-commit hook, a
-dashboard, a custom report.
-
-**Why Custodes helps.** The CLI, the MCP server and the benchmark all call `custodes.api`, so
-the API gives you the same results as structured objects.
-
-**Example.** A one-line-per-function summary with a strict gate (`spec_report.py`):
-
-```python
-"""Print one line per audited function: verdict, MKS, Engine 4 status and why it fails."""
+"""Audit the files given on the command line and print one line per function."""
 
 import sys
 from pathlib import Path
@@ -2753,943 +2594,506 @@ from pathlib import Path
 from custodes.api import audit_paths
 from custodes.config import AuditConfig
 
-config = AuditConfig(min_mks=1.0, random_seed=7)
-report = audit_paths([Path(p) for p in sys.argv[1:]], config=config)
+report = audit_paths([Path(name) for name in sys.argv[1:]], config=AuditConfig(min_mks=0.9))
 
 for fn in report.functions:
-    mks = fn.mutation.mks if fn.mutation is not None else None
-    status = fn.verification.status.value if fn.verification is not None else "-"
-    kinds = sorted({f.kind.value for f in fn.findings})
-    print(f"{fn.function:10} impl={status:16} mks={mks} findings={kinds}")
-for error in report.errors:
-    print("load error:", error.message)
+    code = fn.verification.status.value if fn.verification else "not checked"
+    score = fn.mutation.mks if fn.mutation else None
+    print(f"{fn.function:15} code: {code:16} kill score: {score}")
+    for finding in fn.findings:
+        print(f"    {finding.severity.value} {finding.kind.value}")
 print("passed:", report.passed)
 for reason in report.failure_reasons:
     print("  -", reason)
 sys.exit(0 if report.passed else 1)
 ```
 
-Here `average.py` has the contract `@requires("count >= 0") @ensures("result == total // count")`
-and returns 0 when `count == 0` (see [section 6.4](#64-common-mistakes-and-how-custodes-reports-them)):
-
+<!-- cwd: docs/examples/python_api -->
 ```console
-$ python spec_report.py fee.py average.py
-fee        impl=verified_proven  mks=1.0 findings=[]
-average    impl=violated         mks=1.0 findings=['IMPL_VIOLATION', 'PARTIAL_CLAUSE']
+$ python spec_summary.py pricing.py
+apply_discount  code: verified_proven  kill score: 1.0
+shipping_cost   code: verified_proven  kill score: 0.125
+    warning UNDERSPECIFIED_OUTPUT
+    warning WEAK_SPEC
 passed: False
-  - IMPL_VIOLATION in `average`: `average` violates postcondition `result == total // count` (line 5) on the valid input total=0, count=0: it returns 0.
-  - `average`: the implementation is not verified (violated)
+  - `shipping_cost`: mutation kill score 0.12 is below the minimum 0.90
 $ echo $?
 1
 ```
 
-**The entry points** (all in `custodes.api`, all taking `config=AuditConfig(...)`):
+**What the output tells you.** `audit_paths` does what `custodes audit` does, on files and
+directories, and returns a report object:
 
-| Function | Does |
-|---|---|
-| `audit_paths(paths, *, config, fn_name=None)` | `custodes audit` on files and directories; returns an `AuditReport`. |
-| `audit_source(source, *, language="python" or "smtlib", origin=None, fn_name=None, config)` | The same for a source string. |
-| `diff_paths(path_a, path_b, *, fn_name=None, config)` / `diff_sources(source_a, source_b, *, fn_name=None, language_a=..., language_b=..., origin_a=None, origin_b=None, config)` | Engine 3; returns an `EquivalenceReport`. |
-| `verify_source(source, *, fn_name=None, origin=None, config)` | Engine 4 only; returns a list of `VerificationReport`. |
-| `score_sources(candidate_source, gold_source, fn_name, *, config)` | The RLVR reward; returns a `RewardBreakdown`. |
-| `disambiguate(requirement, signature, *, generator, samples, config)` | The `disambiguate` pipeline with any generator ([5.5](#55-disambiguate-an-english-requirement-with-an-llm)). |
+- `AuditConfig` holds the options: `min_mks=0.9` is `--min-mks 0.9`.
+- `report.functions` has one entry per function. `verification.status` says whether the code keeps
+  its contract (`verified_proven`: proved for every allowed input), `mutation.mks` is the kill
+  score (the share of Custodes' small deliberate bugs, its *mutants*, that the contract catches),
+  and `findings` lists the problems.
+- `report.passed` and `report.failure_reasons` are the gate's verdict and its reasons, the same as
+  the command's. A file that cannot be loaded does not raise an exception: it is in
+  `report.errors`, and the other files are still audited.
 
-`AuditReport` has `functions` (one `FunctionAudit` each, with `vacuity`, `verification`,
-`mutation` and `findings`), `errors` (load errors), `all_findings`, `passed` and
-`failure_reasons`. `passed` and `failure_reasons` are properties, so `model_dump()` leaves them
-out; add them yourself when you write JSON. The [USAGE notes](USAGE.md#python-api) have another
-example.
+Both functions keep their contracts, but `shipping_cost`'s contract catches only 3 of 24 deliberate
+bugs. That is the `WEAK_SPEC` finding, and it fails the gate. `UNDERSPECIFIED_OUTPUT` adds that the
+contract allows more than one answer for the same input
+([4.5](#45-a-contract-that-allows-more-than-one-answer)). To audit code held in a string, use
+`audit_source(text)` instead.
 
-`origin` is the name a source string is reported under, in locations and messages (for example
-`"pricing.py"`). `audit_paths`, `audit_source` and `verify_source` also take `executor`: a
-sandbox to run the code in, shared by all functions; by default a fresh one is started.
+**From another language: the JSON report.** `custodes audit --format json` prints the whole report
+as JSON (add `--output report.json` to write a file instead). Its top level has `passed`,
+`failure_reasons`, `errors` and `functions`, and each function has its `verification`, its
+`mutation` analysis (every mutant, with its witness) and its `findings`.
+[`read_json.py`](examples/python_api/read_json.py) runs the command and reads a few fields without
+importing Custodes; any language that can run a command and parse JSON can do the same:
 
-**Errors.** A problem with one input is reported inside the report where possible: a file that
-does not load is a CRITICAL load error in `report.errors`, and the other files are still
-audited. The functions raise only when they cannot produce a report. Every error they raise
-derives from `custodes.errors.CustodesError`:
-
-| Error | Raised when |
-|---|---|
-| `SpecParseError` | A source given to `diff_*`, `verify_source` or `score_sources` (the gold) does not load, or has no spec'd function `fn_name`; a benchmark suite record is invalid. |
-| `SignatureMismatchError` | `diff_*`: the two signatures are incompatible. `score_sources`: the gold's `def` does not match its own spec. |
-| `AdapterError` | `diff_paths`: a file has no adapter (an unknown extension) or cannot be read. `load_suite`: no such suite. |
-| `UnsupportedExpressionError` | `verify_source`: a clause the encoder cannot represent. `disambiguate`: a malformed signature. |
-| `ExecutionError` | The sandbox cannot run at all. |
-| `LLMUnavailableError` | `generator_for`, or a generator during `disambiguate`: an unknown model prefix, a missing provider package or missing credentials. |
-| `CustodesError` itself | For example, `diff_sources` without `fn_name` when a source does not hold exactly one spec'd function, an unknown `language`, or `score_sources` when the gold and the candidate are both stubs. |
-
-An `AuditConfig` value out of range raises `pydantic.ValidationError`, and a cancelled
-operation raises `OperationCancelled` (below).
-
-**More building blocks.**
-
-- `custodes.get_contracts(fn)` returns the contract of a decorated function as a
-  `custodes.ContractMetadata` (`requires`, `ensures`, `invariants`, `nondeterministic`,
-  `domain_bounds`) without running anything. A function without contracts gives empty
-  metadata.
-- `custodes.reporting.sarif.to_sarif(report)` returns the SARIF 2.1.0 log of an
-  `AuditReport` as a dict; write it with `json.dumps`.
-  `custodes.reporting.terminal.render_audit(report, console)` prints the terminal report to a
-  `rich.console.Console`.
-- `custodes.llm.generator_for(model, api_key=None)` returns the generator that
-  `custodes disambiguate --model` uses. Pass it to `disambiguate(..., generator=...)` or to
-  `custodes.bench.runner.score_model` ([5.6](#56-rlvr-a-reward-for-spec-writing-models)).
-- `custodes.engines.equivalence.check_implication(a, b, config)` asks whether spec `a`'s
-  postconditions imply spec `b`'s on their shared valid inputs. It returns a solver status:
-  `UNSAT` means "proved", `SAT` means "a counterexample exists", `UNKNOWN` means "not decided"
-  (also when no input is valid for both). Get the `SpecIR` objects with
-  `custodes.adapters.python_adapter.load_python_source(source)[0].spec`.
-- `custodes.cancellation.cancellation_scope(token)` lets a host program stop a running audit:
-  when the `CancellationToken` is cancelled, the operation raises `OperationCancelled` and never
-  returns a partial result.
-- `AuditConfig(max_mutants=0)` evaluates no mutants: the mutation report has `evaluated=0` and
-  an undefined MKS (`None`), so the MKS cannot fail the gate (library only; the CLI requires
-  at least 1).
-
-## 6. Writing good contracts
-
-### 6.1 The clause language
-
-Clauses are Python expressions in strings. Custodes parses them with Python's `ast` module; it
-never runs them with `eval`.
-
-**Types.** Every parameter and the return value need a type annotation of one of these types:
-
-| Python annotation | Z3 type | Notes |
-|---|---|---|
-| `int` | `Int` | Unbounded integers, as in Python. |
-| `float` | `Real` | **Abstraction:** exact real numbers. Rounding, `inf` and `nan` are not modelled; of overflow, only the `OverflowError` of converting an `int` of magnitude 2¹⁰²⁴ − 2⁹⁷⁰ or more to `float` is. Reports say so with `FLOAT_ABSTRACTION`, and proofs are cross-checked by running the code. |
-| `bool` | `Bool` | |
-| `str` | `String` | Z3 characters end at U+2FFFF, Python's at U+10FFFF (`STRING_ABSTRACTION`). |
-| `list[T]` (also `List[T]`), `T` one of the above | `Seq(T)` | Nested lists are not supported. |
-
-**Expressions.**
-
-| Category | Supported |
-|---|---|
-| Names | parameters; `result` (postconditions only); module-level constants; quantifier variables |
-| Literals | `int`, `float`, `bool`, `str` |
-| Arithmetic | `+ - * / // %`, unary `-` and `+`, `**` with a literal integer exponent 0 to 16. `/` is real division; `//` and `%` follow Python's floor semantics. `+` also joins `str` and `list` values. |
-| Comparison | `== != < <= > >=`, chains such as `0 <= i < len(xs)`, `in` / `not in` (substring, list membership) |
-| Logic | `and`, `or`, `not`, `implies(a, b)`, `iff(a, b)`, `xor(a, b)` |
-| Conditional | `a if cond else b` |
-| Builtins | `abs(x)`; `min(a, b, ...)` and `max(a, b, ...)` with two or more arguments; `len(x)`; `int(x)` (truncation); `float(x)`; `bool(x)` |
-| Indexing | `xs[i]`, `s[i]`, also negative indices |
-| Quantifiers | `forall("i", lo, hi, body)` and `exists("i", lo, hi, body)` over `lo <= i < hi`; they can be nested |
-
-Not supported, and reported with an error that names the construct: list literals (`xs + [0]`),
-slices, comprehensions, `None`, method calls (`s.startswith(...)`), other function calls (`sorted(xs)`,
-`math.sqrt(y)`), `x ** y` with a non-literal exponent, and expressions nested more than 64
-levels deep. `result`, `implies`, `iff`, `xor`, `forall`, `exists` and the builtin names above
-are reserved and cannot be parameter names.
-
-**Rules of meaning.**
-
-- A clause **holds** if and only if it evaluates without an error and is true
-  ([3.1](#31-contracts)).
-- `implies(a, b)` evaluates `b` only when `a` is true, so `implies(len(xs) > 0, xs[0] > 0)` is
-  safe for an empty list. Use it to guard partial operations.
-- Where a condition is expected, a non-`bool` value is read with Python truthiness (`v != 0`, or
-  `len(v) != 0` for `str` and `list`).
-- A module-level constant `NAME = <int, float, bool or str literal>` that the module never
-  changes can be used in clauses; its value is put in place of the name. A name the module also
-  writes in other ways (through `globals()`, `setattr` or a `global` declaration) is not a
-  constant. A string with a lone surrogate (U+D800 to U+DFFF), as a literal or as a constant, is
-  an `UNSUPPORTED_SPEC` error: it is not valid Unicode text.
-- `float(e)` is a real conversion, also when `e` is a `float` parameter or `result`: a `float`
-  value may hold a Python `int`, which `float()` rounds (`2**53 + 1`) or rejects (`10**400`).
-
-**Decorators.** Import them from `custodes` (`from custodes import ensures, invariant, requires,
-spec_meta`). They stack in any order; clauses are recorded in source order. `@spec_meta` takes
-keyword arguments only: `@spec_meta(True)` is an `UNSUPPORTED_SPEC` error.
-
-**Docstring form.** Instead of decorators, lines in the docstring can start with `requires:`,
-`ensures:` or `invariant:` (also with a leading colon, `:ensures:`). Lines indented deeper than a
-clause line continue it. Indentation is measured as Python's docstring rules measure it: a tab
-moves to the next multiple of 8 columns. A `#` comment in a clause ends at the end of its own
-line, so it does not swallow the continuation lines after it; a `#` inside a string literal is
-not a comment.
-
-```python
-MAX_FEE = 50
-
-
-def fee(amount: int) -> int:
-    """Flat 1% fee, capped.
-
-    requires: amount >= 0
-    ensures: result == min(amount // 100, MAX_FEE)
-    :ensures: 0 <= result
-        and result <= MAX_FEE
-    """
-    return min(amount // 100, MAX_FEE)
+<!-- cwd: docs/examples/python_api -->
+```console
+$ python read_json.py pricing.py
+exit code: 1
+passed: False
+failure_reasons: ['`shipping_cost`: mutation kill score 0.12 is below the minimum 0.85']
+apply_discount: kill score 1.0
+shipping_cost: kill score 0.125
 ```
 
-```console
-$ custodes audit fee_doc.py
-Custodes 0.1.0: 1 function audited in 1 file
-files: fee_doc.py
+This run uses the default minimum, 0.85. Two runs on the same files give the same JSON, apart from
+the `elapsed_ms` timings.
 
-fee  fee_doc.py:4 ──────────────────────────────────────────────────────────────
+> **In short:** `custodes.api.audit_paths` returns the audit as objects, and
+> `custodes audit --format json` gives the same results to any other program.
+
+Details: [Reference 4.9](REFERENCE.md#49-the-python-api-in-your-own-tooling) (every entry point and
+error) and [Reference 6.7](REFERENCE.md#67-the-json-report) (every JSON field).
+
+### 7.4 Specs written in SMT-LIB2
+
+If your contracts are written in SMT-LIB2, or you translate a Python contract into SMT-LIB2 for
+another tool, Custodes checks them like Python contracts, and `custodes diff` proves that a
+translation says the same as the original. SMT-LIB2 is the standard text format for logic
+formulas. It is the input language of *solvers*, programs that decide whether a formula can be
+true (Z3, the solver Custodes uses, is one), and verification tools, solver benchmarks and AI
+pipelines that ask a model for formulas use it.
+
+**The situation.** You need the shipping rule of
+[5.1](#51-did-the-meaning-change-compare-two-specs) in SMT-LIB2, so you translate its contract by
+hand. A slip is easy to make and hard to see.
+
+<!-- file: docs/examples/smtlib/shipping.smt2 -->
+```smt2
+; The shipping contract of shipping.py, in SMT-LIB2.
+(set-info :custodes-function "shipping")
+(declare-const total Int)
+(declare-const result Int)
+(assert (! (>= total 0) :named pre_total))
+(assert (! (=> (>= total 50) (= result 0)) :named post_free))
+(assert (! (=> (< total 50) (= result 7)) :named post_paid))
+```
+
+SMT-LIB2 puts the operator first: `(>= total 0)` is `total >= 0`, and `(=> a b)` is
+`implies(a, b)`. What Custodes reads:
+
+- `(set-info :custodes-function "shipping")` starts the contract of one function. A file can hold
+  several.
+- Each `declare-const` is a parameter, in order. `result` is the return value and must be
+  declared.
+- `(! ... :named pre_total)` gives an assertion a name. A name that starts with `pre_` makes it
+  a precondition, `post_` a postcondition. An assertion without such a name is a postcondition if
+  it mentions `result`, and a precondition otherwise.
+- Commands such as `set-logic` and `check-sat` are ignored, so a file a solver already runs can
+  stay as it is.
+
+Audit it like a Python file, then compare it with the Python contract it came from
+(`shipping.py`, the first version in 5.1):
+
+<!-- cwd: docs/examples/smtlib -->
+```console
+$ custodes audit shipping.smt2
+...
 Contract
-    requires amount >= 0
-    ensures  result == min(amount // 100, MAX_FEE)
-    ensures  0 <= result and result <= MAX_FEE
+    requires (>= total 0)
+    ensures  (=> (>= total 50) (= result 0))
+    ensures  (=> (< total 50) (= result 7))
 ...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (6/6) meets the threshold 0.85
-...
-        WARNING  REDUNDANT_CLAUSE  in `fee`
-            The postcondition `0 <= result and result <= MAX_FEE` (line 9) is
-            redundant: given the preconditions it is implied by the other
-            postconditions, so removing it does not change which return values
-            are allowed.
+Implementation: NOT_APPLICABLE
+Mutation analysis: not run
 ...
 Verdict: PASSED
+$ custodes diff shipping.py shipping.smt2
+...
+Verdict: EQUIVALENT
+...
+$ echo $?
+0
 ```
 
-### 6.2 What Custodes reads
+The `Contract` lines show how Custodes read the file: one precondition and two postconditions.
+The checks that need only the contract, such as those of
+[4.1](#41-a-precondition-that-no-input-can-meet) to
+[4.3](#43-clauses-that-contradict-each-other), found nothing. There is no code, so there is
+nothing to check against the contract (`NOT_APPLICABLE`) and no code to plant mutants in
+(`not run`). `EQUIVALENT` proves that the translation means the same as the Python contract.
 
-- Custodes reads contracts **statically**: it parses the file and never imports or runs it to
-  find the contracts. (Engines 2 and 4 do run the code later, in the sandbox.)
-- A **module-level** `def` with at least one clause is audited. An `async def` with a contract
-  is a load error ("async functions are not supported").
-- A contract anywhere else is **not** audited, and each one is a CRITICAL `UNSUPPORTED_SPEC`
-  load error that names the function (`Account.withdraw`, `outer.<locals>.bump`): contracts on
-  methods, on nested functions, on functions defined inside a module-level `if`, `try`, `with`,
-  `for` or `while` block, and contracts applied without the `@` syntax. So the gate fails
-  instead of passing silently. An example with three such contracts (`places.py`):
+**A translation slip.** `shipping_typo.smt2` is the same file with `(<= total 50)` in place of
+`(< total 50)`. At exactly 50, it asks for a result of 0 and of 7 at once:
 
-  ```python
-  import sys
+<!-- cwd: docs/examples/smtlib -->
+```console
+$ custodes audit shipping_typo.smt2
+...
+Verdict: PASSED
+$ custodes diff shipping.py shipping_typo.smt2
+...
+Postcondition disagreement
+    input: total=50
+    output: result=0
+    spec A (`shipping`): ALLOWS
+    spec B (`shipping`): FORBIDS
+...
+            clause: `(=> (<= total 50) (= result 7))`
+            location: shipping_typo.smt2:7
+...
+$ echo $?
+1
+```
 
-  from custodes import ensures, requires
+The audit passes. Its check for an impossible contract fires only when no valid input has any
+allowed result, and this one allows a result for every total except 50. With no code to run, the
+audit has nothing that would hit the gap. The diff against the original finds the input and names
+the line. One more trap to watch for: SMT-LIB2's `div` and Python's `//` round differently when
+the divisor is negative, and `custodes diff` shows that difference too.
 
-  if sys.version_info >= (3, 11):
+Custodes does not read every SMT-LIB2 file: functions declared without a body (`declare-fun`
+with arguments), datatypes and a few other constructs are refused with an error. The
+verification conditions that tools such as Dafny or Lean produce use them, so those cannot be
+read directly.
 
-      @ensures("result >= 0")
-      def magnitude(x: int) -> int:
-          return abs(x)
+> **In short:** write the function's contract in SMT-LIB2 with `pre_` and `post_` names, audit it
+> like Python, and use `custodes diff` to prove a translation says what the original says.
 
+The full convention, with helpers, bounds and the unsupported constructs:
+[Reference 4.7](REFERENCE.md#47-smt-lib2-specs).
 
-  def outer(n: int) -> int:
-      @ensures("result > n")
-      def bump(m: int) -> int:
-          return m + 1
+### 7.5 Train and evaluate models that write specs
 
-      return bump(n)
+**The situation.** You want a model that writes contracts (specs: the `@requires` and `@ensures`
+clauses of a function), so you train it with reinforcement learning: the model writes a spec, a
+program gives it a score (the *reward*), and training pushes the model toward whatever scores high.
+Training on a score that a program computes is called *RLVR*, reinforcement learning with verifiable
+rewards. The obvious reward is "1 if the code verifies against the spec", that is, if a verifier
+proves that the code keeps it. The model soon finds that `result == result`, which is true whatever
+the function returns, verifies for every function, and so does any code under a precondition
+(`@requires`) that no input can meet. It learns to write those. This is *reward hacking*, and it
+leaves you with a model that writes empty specs.
 
+**Try it.** Take `withdraw`, which declines a withdrawal larger than the balance. Its *gold spec*
+is the reference contract that a person wrote and checked. The script below scores five specs a
+model might write: once with the naive reward and once with the reward Custodes computes. For
+the naive reward it calls `verify_source`, which asks only whether the code keeps the spec, the
+one question a code verifier answers. (`module` puts a spec on the function's code; the whole
+script is [`reward.py`](examples/rlvr/reward.py).)
 
-  checked = ensures("result >= 0")(lambda x: x)
-  ```
+<!-- excerpt: docs/examples/rlvr/reward.py -->
+```python
+# The gold spec, written and checked by a person: (preconditions, postconditions).
+GOLD = (
+    ["balance >= 0", "amount > 0"],
+    [
+        "implies(amount <= balance, result == balance - amount)",
+        "implies(amount > balance, result == balance)",
+    ],
+)
+# Specs a model might write for the same function.
+CANDIDATES = {
+    "correct, reworded": (
+        ["balance >= 0 and amount > 0"],
+        ["result == (balance - amount if amount <= balance else balance)"],
+    ),
+    "too weak": (["balance >= 0", "amount > 0"], ["result >= 0"]),
+    "one input only": (["balance == 0", "amount == 1"], ["result == 0"]),
+    "always true": (["balance >= 0", "amount > 0"], ["result == result"]),
+    "no valid input": (["amount > 0", "amount < 0"], ["result == 0"]),
+}
+...
+    [check] = verify_source(module(spec))
+    verifies = check.status.value.startswith("verified")
+    reward = score_sources(module(spec), module(GOLD), "withdraw")
+...
+```
 
-  ```console
-  $ custodes audit places.py
-  Custodes 0.1.0: 0 functions audited in 1 file
-  files: places.py
-  No function with a specification was found.
+<!-- cwd: docs/examples/rlvr -->
+```console
+$ python reward.py
+candidate          code verifies reward  gate
+correct, reworded  True            1.00  -
+too weak           True            0.58  -
+one input only     True            0.42  -
+always true        True            0.00  TAUTOLOGICAL_POSTCONDITION
+no valid input     True            0.00  VACUOUS_PRECONDITION
+```
 
-  Findings: none
+**What the output tells you.**
 
-  File-level errors (3)
-      CRITICAL  UNSUPPORTED_SPEC  in `magnitude`
-          places.py:8: `magnitude`: has a contract (`@ensures('result >= 0')`),
-          but the function is defined inside a module-level `if` block (line 5),
-          so whether this definition runs depends on run-time conditions and it is
-          not audited.  Define the function directly at module level, or remove
-          the contract
-          location: places.py:8
-      CRITICAL  UNSUPPORTED_SPEC  in `outer.<locals>.bump`
-          places.py:14: `outer.<locals>.bump`: has a contract (`@ensures('result >
-          n')`), but contracts on nested functions are not audited (Custodes
-          audits module-level functions only).  Define the function at module
-          level, or remove the contract
-          location: places.py:14
-      CRITICAL  UNSUPPORTED_SPEC  in `checked`
-          places.py:20: `checked`: line 20 applies Custodes' `ensures` outside a
-          decorator of a module-level function (`ensures('result >= 0')`):
-          Custodes cannot tell which function this contract is attached to, so it
-          is not audited.  Write the contract as `@ensures(...)` directly above a
-          module-level `def`
-          location: places.py:20
-  ...
-  error: nothing was audited: 3 load errors (listed in the report)
-  $ echo $?
-  2
-  ```
+- `code verifies` is `True` for all five specs. A reward built on it gives the two hacks full
+  marks.
+- The reworded spec scores 1.00 although its text differs from the gold: Custodes compares what
+  the specs mean, not how they are written.
+- The two hacks score 0.00, and the `gate` column says why: `always true` allows every result,
+  and `no valid input` accepts no input at all.
+- The weak spec and the one-input spec are not wrong, but they say less than the gold, so they
+  get partial credit, well below 1.
 
-- Besides `from custodes import ensures` (also `import custodes as cu` with `@cu.ensures`),
-  two more spellings are read: an alias such as `pre = requires`, and a decorator variable
-  such as `positive_result = ensures("result > 0")` used as `@positive_result`. Each must be a
-  plain assignment directly in the module body and the name's only binding. The optional-import
-  idiom works too, for code that must also run where Custodes is not installed. The `try`
-  block may only import Custodes names:
+**How the reward works.** It asks four questions, and answers each with a proof by Z3, the solver
+Custodes uses, or by running the code:
 
-  ```python
-  try:
-      from custodes import ensures, requires
-  except ImportError:  # Custodes is not installed: the decorators change nothing
+1. Does the spec say anything? A spec that accepts no input, allows no result or allows every
+   result scores 0, and so does one whose signature differs from the gold's or that Z3 cannot
+   decide.
+2. Does the reference code keep the spec?
+3. Would the spec catch bugs? Custodes plants small bugs in the reference code, called *mutants*,
+   and counts how many the spec rejects (the kill score of [2.2](#22-your-first-audit)).
+4. Does the spec mean the same as the gold? Custodes tries to prove this for the preconditions
+   and for the postconditions.
 
-      def requires(clause):
-          return lambda fn: fn
+A question that Custodes cannot decide earns nothing. A spec scores 0.85 or more only if
+Custodes proved that both its preconditions and its postconditions (`@ensures`) mean the same as
+the gold's, so the only way to a high reward is to write what the gold means. The scoring is
+deterministic: the same spec always gets the same reward. In a training loop, call
+`custodes.api.score_sources` as above. When the model's output is a list of clause strings,
+build specs from them with `custodes.ir.parser.build_spec` and score them with
+`custodes.bench.reward.compute_rlvr_reward`
+([Reference 4.6](REFERENCE.md#46-rlvr-a-reward-for-spec-writing-models) has the weights and shows
+both).
 
-      def ensures(clause):
-          return lambda fn: fn
-  ```
+**Check your tasks with the benchmark.** A benchmark task holds a requirement in English, the
+function's signature, a reference implementation, a gold spec, and planted wrong specs called
+*traps*: one that says nothing (`vacuous` or `tautological` in the output), one that is too
+weak (`weak`), and one that is subtly different (`inequivalent`).
+[`withdraw_suite.jsonl`](examples/rlvr/withdraw_suite.jsonl) is a suite with one task, the
+`withdraw` above. `--evaluate-traps` checks that the reward ranks them as it should: the gold
+exactly 1.0, a trap that says nothing 0.0, the other traps below 0.85.
 
-  With Custodes installed, the contracts are audited as usual. Without it, the module still
-  imports and its functions run unchanged. A decorator name that may be Custodes'
-  or something else (bound again later, or bound inside an `if` block) is a load error for each
-  function it decorates ("Custodes cannot tell whether it attaches a contract, so this function
-  is not audited").
-  Names bound only to another library (for example `icontract.ensures`) are not contracts.
-- Parameters must be plain positional parameters with type annotations, and the return type
-  must be annotated.
-- A function with a contract that is defined again later in the same module is an error. So is
-  one whose name any function declares `global`, at any line, because that function may rebind
-  it when it runs. The message for such a `double` (`spellings.py`, with `global double` on
-  line 24):
+<!-- cwd: docs/examples/rlvr -->
+```console
+$ custodes bench --suite withdraw_suite.jsonl --evaluate-traps
+...
+withdraw-01  fintech  1.0000
+    caught tautological 0.0000 always-true
+    caught weak         0.5833 not-negative
+    caught inequivalent 0.3667 declines-exact-amount
+...
+Trap catch rate: 100.0% (3/3 traps caught)
+...
+Verdict: PASS
+```
 
-  ```text
-  CRITICAL  UNSUPPORTED_SPEC  in `double`
-      spellings.py:29: `double`: declared `global` at line 24 in a function,
-      which may rebind `double` whenever it runs; the function that runs may
-      then not be this one, so it cannot be audited.  Do not rebind a
-      contracted function
-  ```
+The gold scores 1.0000 and each trap is `caught`: it scored as low as it should. Run this on
+every task you write before you train on it; a gold spec that does not score 1.0 would reward the
+model for the wrong thing. Custodes ships a starter suite of 25 tasks in five areas (fintech,
+access control, scheduling, algorithms and data validation). `custodes bench --evaluate-traps`
+scores all of it: every gold spec scores 1.0 and all 75 traps are caught. It took about 90
+seconds here, running 4 tasks at a time; `custodes bench` without the traps took about 30.
 
-### 6.3 Patterns for strong postconditions
+**Score a model.** With a model's API key, `custodes bench --model` asks the model for specs and
+scores them. It needs the `llm` extra and network access, so it is not run here:
 
-1. **Relate the result to the inputs exactly.** `result == ...` tells more than `result >= 0`.
-   Bounds such as `0 <= result <= price` are useful extra facts, but alone they are weak
-   ([2.3](#23-weak-specs)).
-2. **Cover every case.** Write one `implies(<case>, result == ...)` per case, and make sure the
-   cases together cover every valid input. The tutorial's `fee` contract has one clause per
-   branch. When a case is missing, `UNDERSPECIFIED_OUTPUT` names an input from it.
-3. **Write from the requirement, not from the code.** A postcondition copied from the
-   implementation is strong but proves nothing new. An independent formulation finds real bugs
-   ([5.1](#51-review-contracts-written-by-an-ai-agent)).
-4. **State what must not change.** For example "a declined withdrawal returns the balance
-   unchanged": `implies(amount > balance, result == balance)`. For lists, state the length and
-   the elements:
+```bash
+pip install "custodes[llm]"
+export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY for OpenAI models
+custodes bench --model claude-opus-5-5 --samples 5
+```
 
-   ```python
-   @ensures("len(result) == len(xs)")
-   @ensures('forall("i", 0, len(xs), result[i] == xs[i] * 2)')
-   def doubled(xs: list[int]) -> list[int]:
-   ```
+For each task it asks for 5 specs, scores each one with the reward, and prints each task's mean,
+the mean per area and the overall mean. The model's answers vary between runs; the scores of
+given answers do not. The exit code is 0 once every task is scored, and 2 if a task could not be
+scored (its mean then counts as 0, so the run is not a valid measurement).
 
-5. **For "find" functions, say both "is one of" and "is the best".** The maximum of a list:
+> **In short:** a reward of "the spec verifies" teaches a model to write empty specs; the Custodes
+> reward gives full marks only to a spec proved to mean what the gold spec means.
 
-   ```python
-   @requires("len(xs) > 0")
-   @ensures('forall("i", 0, len(xs), xs[i] <= result)')
-   @ensures('exists("i", 0, len(xs), xs[i] == result)')
-   def maximum(xs: list[int]) -> int:
-   ```
+Details: [Reference 4.6](REFERENCE.md#46-rlvr-a-reward-for-spec-writing-models) and
+[Reference 7.5](REFERENCE.md#75-custodes-bench).
 
-6. **Be explicit at the boundaries.** Decide `<` or `<=` on purpose, and compare with a second
-   spec when in doubt ([5.4](#54-detect-intent-drift-between-two-specs)). Mutants such as
-   `<` → `<=` are killed only when the contract says what happens at the boundary.
-7. **Guard partial operations.** `xs[0]`, `a // b`, `a % b` and `a / b` can raise. Guard them
-   with `implies(...)` or a precondition.
-8. **Use domain bounds on purpose.** Realistic bounds (`@spec_meta(domain_bounds={"amount": (0,
-   10**9)})`) help the sampler reach realistic values in dynamic mode. But bounds restrict every
-   query, so code outside them is never checked ([6.4](#64-common-mistakes-and-how-custodes-reports-them)).
-9. **For `float` results, use a relative tolerance.** Exact equality on floats holds in real
-   arithmetic but often fails in Python. The audit's cross-check can catch that, but only on
-   the inputs it samples ([section 9](#9-limits-when-not-to-trust-a-result)). This contract
-   passes the gate and holds in Python for ordinary values (200,000 random amounts between 0 and
-   1,000,000 all passed a runtime check). It still fails for the smallest subnormal amount,
-   `5e-324`, because `5e-324 / 3` rounds to `0.0`, and the audit's 50 cross-check samples do not
-   include it:
+## 8. Reading a report
 
-   ```python
-   @requires("0.0 <= amount <= 1000000.0")
-   @ensures("abs(result * 3 - amount) <= 1e-9 * amount")
-   def third(amount: float) -> float:
-       return amount / 3
-   ```
+When an audit fails, the report says which clause or which line is at fault and gives an input
+that shows it. When it passes, the report says how sure Custodes is. This chapter walks through
+one complete report, block by block, so that you know where to look.
 
-   A tolerance allows several results, so expect an `UNDERSPECIFIED_OUTPUT` warning. An
-   *absolute* tolerance (`<= 1e-9`) is weaker: it lets `return 0.0` survive for tiny amounts
-   (the audit shows MKS 0.40 for it).
-10. **Mark intentionally loose functions.** If several results are correct (for example "return
-    any free port"), use `@spec_meta(nondeterministic=True)`. This only turns off
-    `UNDERSPECIFIED_OUTPUT`. Mutants that return another allowed value still survive, so such a
-    function can fail the MKS gate (`port.py`):
+The function charges 2 dollars per day late, at most 20 dollars. Its contract has one clause more
+than it needs, so the report has a finding to show:
 
-    ```python
-    from custodes import ensures, requires, spec_meta
-
-
-    @spec_meta(nondeterministic=True, domain_bounds={"lo": (1024, 65535), "hi": (1024, 65535)})
-    @requires("lo <= hi")
-    @ensures("lo <= result <= hi")
-    def pick_port(lo: int, hi: int) -> int:
-        return lo
-    ```
-
-    ```console
-    $ custodes audit port.py
-    ...
-    Mutation analysis (symbolic): MKS 0.50 (1/2) is below the threshold 0.85
-    ...
-                witness: lo=1024, hi=1025 -> reference=1024, mutant=1025
-    ...
-    Verdict: FAILED
-        - `pick_port`: mutation kill score 0.50 is below the minimum 0.85
-    ```
-
-    The surviving mutant is `return lo + 1`. Audit such functions in a separate run with a
-    lower `--min-mks`, and say why in your review notes.
-
-### 6.4 Common mistakes and how Custodes reports them
-
-| Mistake | Example | What Custodes reports | Fix |
-|---|---|---|---|
-| Preconditions that contradict each other, or a range with no value of the type | `0 < percent < 1` on an `int` | `VACUOUS_PRECONDITION` (CRITICAL), naming the conflicting clauses | Fix the range or the type. |
-| Postconditions that contradict each other | `result == 0` and `result == 7` | `UNSATISFIABLE_SPEC` (CRITICAL) | Make the cases exclusive (`implies(...)`). |
-| A postcondition that does not constrain `result` | `len(xs) > 0` repeated as a postcondition; `result == result` | `TAUTOLOGICAL_POSTCONDITION` (CRITICAL) | Say something about `result`. |
-| Only bounds or a sign | `result >= 0` | `WEAK_SPEC`, `UNDERSPECIFIED_OUTPUT` | Exact result per case. |
-| A missing case | no clause for `amount >= 100` | surviving mutants in that branch, `UNDERSPECIFIED_OUTPUT` with an input from it | Add the case. |
-| An unguarded partial operation | `result == total // count` with `count >= 0` allowed | `PARTIAL_CLAUSE`; often also `IMPL_VIOLATION` at the failing input | Guard with `implies` (example below). |
-| The same fact twice | `result >= 0` next to exact clauses | `REDUNDANT_CLAUSE` (WARNING, harmless) | Remove it, or keep it as documentation. |
-| Boundary off by one between code and contract | code `<=`, contract `<` | `IMPL_VIOLATION` with the boundary input, when the two give different results there | Decide which is intended. |
-| Domain bounds or preconditions that hide code | bounds `(0, 99)` while the code has a branch for `amount >= 100` | Many `equivalent` mutants; the hidden branch is never checked | Widen the bounds, or remove the dead branch. |
-| Unsupported construct | `sorted(xs)`, `s.startswith("X")`, `dict` parameters | `UNSUPPORTED_SPEC` (CRITICAL load error, the function is not audited) | Rewrite with supported operators. |
-| Contracts on methods | `@ensures` on a method of a class | `UNSUPPORTED_SPEC` (CRITICAL load error naming `Class.method`); the method is not audited | Move the logic into a module-level function. |
-| Exact float equality | `result * 3 == amount` | Z3 proves it for real numbers. The cross-check can find a Python input that breaks it (for this example it does): `IMPL_VIOLATION` with `PROOF_CONTRADICTED` ([section 9](#9-limits-when-not-to-trust-a-result)) | Use a relative tolerance. |
-
-**Example: an unguarded division.** `average.py`:
-
+<!-- file: docs/examples/report/late_fee.py -->
 ```python
 from custodes import ensures, requires
 
 
-@requires("count >= 0")
-@ensures("result == total // count")
-def average(total: int, count: int) -> int:
-    if count == 0:
-        return 0
-    return total // count
+@requires("days >= 0")
+@ensures("result <= 20")
+@ensures("result == min(2 * days, 20)")
+def late_fee(days: int) -> int:
+    """The late fee in dollars: 2 dollars per day late, at most 20 dollars."""
+    if days > 10:
+        return 20
+    return 2 * days
 ```
 
+<!-- cwd: docs/examples/report -->
 ```console
-$ custodes audit average.py
-...
-Implementation: VIOLATED (symbolic)
-    counterexample: total=0, count=0 -> result=0
-    note: the concrete call returns 0, which violates postcondition `result ==
-    total // count` (line 5)
-    failing clause: `result == total // count`
-...
-    WARNING (1)
-        WARNING  PARTIAL_CLAUSE  in `average`
-            The postcondition `result == total // count` (line 5) cannot be
-            evaluated for a valid input and a result that pass the preceding
-            postconditions: for total=0, count=0, result=0 it raises in Python
-            (`floordiv` raised ZeroDivisionError: integer division or modulo by
-            zero); such outputs are treated as violating the clause (an
-            evaluation error is a violation, ADR 0002), i.e. no implementation
-            may return them for that input. Guard it, e.g. with implies(...), if
-            that is not intended.
-...
-Verdict: FAILED
-    - IMPL_VIOLATION in `average`: `average` violates postcondition `result ==
-      total // count` (line 5) on the valid input total=0, count=0: it returns
-      0.
-    - `average`: the implementation is not verified (violated)
-```
+$ custodes audit late_fee.py
+Custodes 0.1.0: 1 function audited in 1 file
+files: late_fee.py
 
-For `count == 0` the postcondition raises, so it does not hold, so no result is allowed. The fix
-states both cases (`average_fixed.py`):
-
-```python
-@requires("count >= 0")
-@ensures("implies(count > 0, result == total // count)")
-@ensures("implies(count == 0, result == 0)")
-```
-
-```console
-$ custodes audit average_fixed.py
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (11/11) meets the threshold 0.85
-    11 candidates, 11 evaluated: 11 killed, 0 survived, 0 equivalent, 0
-    undecided, 0 unknown
-
-Findings: none
-
-Verdict: PASSED
-```
-
-**Example: bounds that hide a branch.** The tutorial's `fee` with only two clauses, and domain
-bounds that stop below 100 (`fee_bounded.py`):
-
-```python
-@spec_meta(domain_bounds={"amount": (0, 99)})
-@requires("amount >= 0")
-@ensures("implies(premium, result == 0)")
-@ensures("implies(not premium and amount < 100, result == 5)")
-```
-
-```console
-$ custodes audit fee_bounded.py
-...
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-Mutation analysis (symbolic): MKS 1.00 (13/13) meets the threshold 0.85
-    22 candidates, 22 evaluated: 13 killed, 0 survived, 9 equivalent, 0
-    undecided, 0 unknown
-
-Findings: none
-
-Verdict: PASSED
-```
-
-It passes with MKS 1.00, and the 5% branch is never checked. The 9 "equivalent" mutants are the
-6 mutants of `return amount // 20`, which no allowed input reaches, and 3 changes to the test
-`amount < 100` (`if True`, `amount <= 100`, `amount < 101`), which no allowed input can tell
-apart. A high `equivalent` count is the sign to look for.
-
-## 7. Reading a report
-
-### 7.1 The terminal report
-
-`custodes audit` prints, in this order:
-
-1. A header: `Custodes 0.1.0: N functions audited in M files` and the list of files.
-2. For each function, a block that starts with a rule line `name  path:line ────`:
-   - `Contract`: the clauses, in source order.
-   - `Engine 1 checks`: one row per Z3 query, with its answer, its time in ms and its clause.
-   - `Implementation:` the Engine 4 status and mode; for a proof the `cross-checked:` line; for
-     dynamic mode `dynamic because:` and the sample counts; for `VIOLATED` the counterexample.
-   - `Mutation analysis`: the MKS, the counts, and up to five surviving mutants. When the
-     implementation is `VIOLATED`, a note under the survivors says that a survivor may be the
-     correct behaviour.
-3. `Findings (... critical, ... warning, ... info)`, grouped by severity.
-4. `File-level errors`: files or functions that could not be loaded.
-5. `Verdict: PASSED` or `Verdict: FAILED`, with one line per failure reason.
-
-### 7.2 Engine 1 checks: which answer is good
-
-| Check | Question Z3 is asked | Good answer | Other answers |
-|---|---|---|---|
-| `vacuous_precondition` | Is there a valid input? | `SAT` | `UNSAT`: `VACUOUS_PRECONDITION` (CRITICAL); Engine 1 stops. `UNKNOWN`: the gate fails. |
-| `unsatisfiable_spec` | Is there a valid input with an allowed result? | `SAT` | `UNSAT`: `UNSATISFIABLE_SPEC` (CRITICAL). `UNKNOWN`: the gate fails. |
-| `tautological_postcondition` | Is there a valid input with a *forbidden* result? | `SAT` | `UNSAT`: `TAUTOLOGICAL_POSTCONDITION` (CRITICAL). `UNKNOWN`: the gate fails. |
-| `redundant_precondition[i]`, `redundant_postcondition[j]` | Can this clause be false while all the others hold? | `SAT` | `UNSAT`: `REDUNDANT_CLAUSE` (WARNING). Only run when there is more than one clause of that kind. |
-| `underspecified_output` | Is there a valid input with two different allowed results? | `UNSAT` | `SAT`: `UNDERSPECIFIED_OUTPUT` (WARNING). Not run for `nondeterministic=True`. |
-| `partial_precondition[i]`, `partial_postcondition[j]` | Can this clause raise on an input the earlier clauses accept? | `UNSAT` | `SAT`: `PARTIAL_CLAUSE` (WARNING). Only for clauses that can raise. |
-
-The first three are the **hard gate**. An `UNKNOWN` answer on any other check adds a
-`SOLVER_UNKNOWN` warning but does not fail the gate.
-
-### 7.3 Implementations, mutants and witnesses
-
-**The implementation line.**
-
-```text
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: running it on 50 sampled valid inputs agrees with the proof
-```
-
-```text
-Implementation: VERIFIED_PROVEN (symbolic)
-    cross-checked: no, the implementation could not be run (see PROOF_UNCHECKED)
-```
-
-```text
-Implementation: VERIFIED_BOUNDED (dynamic)
-    dynamic because: line 7: loops are not supported (only loop-free code is
-    translated symbolically)
-    samples: 200 tested, 0 not run, 0 inconclusive
-```
-
-```text
-Implementation: VIOLATED (symbolic)
-    counterexample: amount=101, premium=False -> result=10
-```
-
-```text
-Implementation: VIOLATED (dynamic)
-    dynamic because: Z3 proved the contract, but running the implementation on
-    sampled valid inputs to cross-check the proof contradicts it (the float ->
-    Real abstraction)
-    samples: 50 tested, 0 not run, 0 inconclusive
-```
-
-The cross-check runs up to 50 inputs, fewer when fewer valid inputs exist (a function of two
-`bool` parameters shows `running it on 4 sampled valid inputs`). The last form is a proof that
-the cross-check contradicted ([section 9](#9-limits-when-not-to-trust-a-result) has the full
-example).
-
-In dynamic mode, *not run* samples were stopped by the sandbox for reasons that are not the
-function's fault (for example the worker's total time ran out); *inconclusive* samples are
-samples whose postconditions could not be evaluated. Neither counts as evidence.
-
-**The mutation line.**
-
-```text
-Mutation analysis (symbolic): MKS 0.10 (2/20) is below the threshold 0.85
-    22 candidates, 22 evaluated: 2 killed, 18 survived, 2 equivalent, 0
-    undecided, 0 unknown
-```
-
-*Candidates* are the mutants that could be generated; at most `--max-mutants` (50) are
-evaluated. The six mutation families are: arithmetic (`+`→`-`, `+`→`*`, `-`→`+`, `*`→`//`,
-`//`→`*`), relational (`<`→`<=`, `<`→`>`, `<=`→`<`, `>`→`>=`, `>`→`<`, `>=`→`>`, `==`→`!=`,
-`!=`→`==`), constant (integer `c` → `c + 1`, `c - 1`, `0`), branch (the test of an `if`/`elif`
-or of a conditional expression → `True`, `False`), boolean (`and`↔`or`, `not x` → `x`), and
-return (`return 0` or `return e + 1` for
-`int`, `return 0.0` or `return e + 1` for `float`, `return not e` for `bool`; none for `str` and
-`list`).
-
-**A surviving mutant.**
-
-```text
-    Surviving mutants (5 of 18)
-        M001 [branch, symbolic] line 8: `if premium` -> `if True`
-            --- original
-            +++ mutant
-            @@ -4,3 +4,3 @@
-                 """The fee for a payment of `amount` cents."""
-            -    if premium:
-            +    if True:
-                     return 0
-            witness: amount=0, premium=False -> reference=5, mutant=0
-```
-
-The header gives the mutant's id, its family, how it was classified (`symbolic` by Z3, or
-`dynamic` by running), its line and the change. The diff shows the change in context. The
-witness shows one input, the original's result (`reference`) and the mutant's result: the
-contract accepts both. If a program raised or timed out, its output is shown as `<raises>` or
-`<timeout>`.
-
-**Witness notation in other places.**
-
-| Where | Form | Meaning |
-|---|---|---|
-| `UNDERSPECIFIED_OUTPUT` | `amount=0, premium=False -> r1=1, r2=0` | Both results are allowed for that input. |
-| `IMPL_VIOLATION` | `amount=101, premium=False -> result=10` | The code returns `result`, which breaks the named clause. |
-| `PARTIAL_CLAUSE` | `total=0, count=0 -> result=0` | The clause raises for these values. |
-| `diff` | `input: total=50` / `output: result=0` / ALLOWS, FORBIDS | How each spec treats that input and output. |
-
-Witnesses from Z3 are minimised (small numbers are preferred) and replayed in Python. A `note:`
-line explains the replay ("concrete replay agrees: ...").
-
-### 7.4 Every finding kind
-
-This is the complete list (the `FindingKind` enum in `reporting/models.py`). The SARIF rule id is
-the kind.
-
-| Kind | Severity | From | Meaning | What to do |
-|---|---|---|---|---|
-| `VACUOUS_PRECONDITION` | CRITICAL | Engine 1 | No input satisfies the domain bounds and preconditions. A minimal set of conflicting clauses is named. Engine 1 stops; Engine 2 is skipped. | Fix the contradictory clauses or bounds. |
-| `UNSATISFIABLE_SPEC` | CRITICAL | Engine 1 | No valid input has any allowed result: the postconditions contradict each other or the preconditions. | Make the cases consistent. |
-| `TAUTOLOGICAL_POSTCONDITION` | CRITICAL | Engine 1 | Every result is allowed for every valid input (also when there is no postcondition). | Add clauses that constrain `result`. |
-| `REDUNDANT_CLAUSE` | WARNING | Engine 1 | The clause follows from the others. Interchangeable duplicates and guards are named. | Optional: remove it. |
-| `UNDERSPECIFIED_OUTPUT` | WARNING | Engine 1 | Some valid input allows two different results (witness `r1`, `r2`). | Pin the result, or mark the function `nondeterministic=True`. |
-| `PARTIAL_CLAUSE` | WARNING | Engine 1 | The clause can raise in Python on inputs the earlier clauses accept; there it counts as false. | Guard with `implies(...)` or a precondition. |
-| `WEAK_SPEC` | WARNING | Engine 2 | The MKS is below the threshold. Lists up to five survivors with diffs and witnesses. The gate fails through the failure reason "mutation kill score ... is below the minimum". | Strengthen the postconditions using the survivors. |
-| `PRECONDITION_DISAGREEMENT` | WARNING | Engine 3 | An input that exactly one spec accepts (or, without a witness, domain bounds that do not overlap). | Decide which inputs are valid. |
-| `POSTCONDITION_DISAGREEMENT` | WARNING | Engine 3 | An input both specs accept and a result that one allows and the other forbids. | Decide the intended result. |
-| `IMPL_VIOLATION` | CRITICAL | Engine 4 | The implementation raises, returns the wrong type, or returns a result that breaks a postcondition on a valid input; in dynamic mode also a call that exceeds the per-call time limit. | Fix the code, or the contract if it is wrong. |
-| `IMPL_UNVERIFIED` | WARNING | Engine 4 | Engine 4 ended `UNKNOWN`: no proof and no conclusive sample (or the module could not be loaded in the sandbox). The gate fails ("the implementation is not verified (unknown)"). | Read the reason; make the module loadable; raise time limits. |
-| `PROOF_CONTRADICTED` | WARNING | Engine 4 | Z3 proved the contract, but running the implementation on a sampled valid input breaks it. The verdict is `VIOLATED` (the `IMPL_VIOLATION` next to it fails the gate). The message names the input and the cause: the `float` abstraction, a character above U+2FFFF, a call that does not finish in time, or a symbolic model that does not match the code. | Fix the code or the contract for that input; for floats, use tolerances. |
-| `PROOF_UNCHECKED` | INFO | Engine 4 | Z3 proved the contract, but the cross-check could not run the implementation (for example no valid input exists, or the module does not load in the sandbox). The verdict rests on the proof alone. | Read the reason. |
-| `SOLVER_UNKNOWN` | WARNING | Engines 1 to 4 | Z3 answered unknown for a query (timeout, or quantifiers too hard). Never a pass. On a hard-gate check the gate fails; elsewhere the engine falls back to sampling or leaves the check undecided. | Raise `--timeout-ms`, simplify the clause, add domain bounds; for quantifiers, raise `quantifier_bound` (API). |
-| `UNSUPPORTED_SPEC` | CRITICAL | loader | A file or function could not be loaded: missing or unreadable path, syntax error, unsupported type or construct, `--fn` not found. Also a contract that is not audited (on a method, a nested function, a function inside an `if`/`try`/`with`/`for`/`while` block, or applied without `@`), and a contracted function that may be rebound. | Fix the construct or the path; move the contract to a module-level function. |
-| `SYMBOLIC_FALLBACK` | INFO | Engines 2, 4 | The code was run on samples instead of being translated to Z3 (loops, calls to non-builtin functions, list literals and other unsupported constructs, module code that can change at run time what a name refers to; for mutants also an UNKNOWN query, while Engine 4 reports an UNKNOWN query as `SOLVER_UNKNOWN`). The result is bounded evidence, not a proof. | Accept it, or write the function without loops for a proof. |
-| `FLOAT_ABSTRACTION` | INFO | Engines 1 to 4 | `float` values were analysed as exact real numbers. | Do not trust exact float equalities; use tolerances and runtime checks. |
-| `STRING_ABSTRACTION` | INFO | Engines 1 to 4 | `str` values were analysed as Z3 strings, whose characters end at U+2FFFF. | Usually nothing; matters only for characters above U+2FFFF. |
-| `WITNESS_REPLAY_MISMATCH` | WARNING | Engines 1 to 4 | A witness from Z3 does not reproduce in Python, usually because of the float abstraction. The symbolic verdict is kept. | Treat that verdict with care; check the input by hand or with a runtime check. |
-
-### 7.5 The verdict and its failure reasons
-
-Each failure reason is one sentence. These are the forms (from `AuditReport.failure_reasons`;
-`f` is the function, words in angle brackets are filled in):
-
-```text
-<KIND> in `f`: <the message of a CRITICAL finding>
-`f`: the solver could not decide the hard-gate check <check>; an undecided check is not a pass
-`f`: the solver could not decide the hard-gate checks <checks>; an undecided check is not a pass
-`f`: the implementation is not verified (violated)
-`f`: the implementation is not verified (unknown)
-`f`: mutation kill score <mks> is below the minimum <min_mks>
-`f`: 1 mutant could not be classified; the mutation kill score (<mks>) could be as low as <lower bound> if it survives, below the minimum <min_mks>; an undecided mutant is not a pass
-`f`: <n> mutants could not be classified; the mutation kill score (<mks>) could be as low as <lower bound> if they survive, below the minimum <min_mks>; an undecided mutant is not a pass
-```
-
-The last two forms appear when the MKS meets the threshold (or is undefined, shown as
-`undetermined`) but the unknown mutants could pull it below (the MKS lower bound of
-[3.6](#36-the-mutation-kill-score)).
-
-Scores are printed with two decimals, and with more when two would hide the comparison: with
-the default threshold, an MKS of 11/13 is printed `0.846`, never "0.85 is below the minimum
-0.85". A threshold that two decimals cannot show is printed as given (`--min-mks 0.504`).
-
-The JSON and SARIF outputs carry the same list as `failure_reasons`.
-
-### 7.6 UNKNOWN results
-
-`UNKNOWN` means "not decided". It is never counted as a pass. It appears:
-
-- in the Engine 1 table (status `UNKNOWN`, with a `SOLVER_UNKNOWN` warning);
-- as an implementation status (`IMPL_UNVERIFIED`);
-- as a mutant status (counted in the MKS lower bound);
-- as a `diff` verdict (exit code 1).
-
-The usual causes are the time limit, hard nonlinear arithmetic, and quantifiers. Here a 1 ms
-limit makes every hard-gate check undecided:
-
-```console
-$ custodes audit examples/withdraw.py --timeout-ms 1
-...
+late_fee  late_fee.py:7 ────────────────────────────────────────────────────────
+Contract
+    requires days >= 0
+    ensures  result <= 20
+    ensures  result == min(2 * days, 20)
 Engine 1 checks
-    check                        status     ms   clause
-    ────────────────────────────────────────────────────────────────────────────
-    vacuous_precondition         UNKNOWN   1.7
-    unsatisfiable_spec           UNKNOWN   1.5
-    tautological_postcondition   UNKNOWN   1.2
-...
-Implementation: VERIFIED_BOUNDED (dynamic)
-    dynamic because: Z3 answered unknown for whether every value `withdraw`
-    returns on a valid input satisfies the postconditions (timeout); the
-    implementation was run on sampled valid inputs instead (bounded evidence,
-    not a proof)
-...
-Verdict: FAILED
-    - `withdraw`: the solver could not decide the hard-gate checks
-      vacuous_precondition, unsatisfiable_spec, tautological_postcondition; an
-      undecided check is not a pass
+    check                        status    ms   clause
+    ───────────────────────────────────────────────────────────────────────
+    vacuous_precondition         SAT      1.7
+    unsatisfiable_spec           SAT      1.7
+    tautological_postcondition   SAT      1.6
+    redundant_postcondition[0]   UNSAT    1.3   result <= 20
+    redundant_postcondition[1]   SAT      1.4   result == min(2 * days, 20)
+    underspecified_output        UNSAT    0.9
+Implementation: VERIFIED_PROVEN (symbolic)
+    cross-checked: running it on 50 sampled valid inputs agrees with the proof
+Mutation analysis (symbolic): MKS 1.00 (15/15) meets the threshold 0.85
+    17 candidates, 17 evaluated: 15 killed, 0 survived, 2 equivalent, 0
+    undecided, 0 unknown
+
+Findings (0 critical, 1 warning, 0 info)
+    WARNING (1)
+        WARNING  REDUNDANT_CLAUSE  in `late_fee`
+            The postcondition `result <= 20` (line 5) is redundant: given the
+            preconditions it is implied by the other postconditions, so removing
+            it does not change which return values are allowed.
+            clause: `result <= 20`
+            location: late_fee.py:5
+
+Verdict: PASSED
 $ echo $?
-1
+0
 ```
 
-The implementation fell back to sampling (`VERIFIED_BOUNDED`), but the gate still fails because
-the contract itself was not checked. For what to do, see [section 10](#10-troubleshooting-and-faq).
+**The header.** The first two lines say how many functions and files were audited. If it says
+`0 functions audited`, nothing was checked; [section 10](#10-common-problems) says why that happens.
 
-When a query with `forall`/`exists` comes back unknown, the engines retry it with each
-quantifier range limited to at most `quantifier_bound` (default 8) indices. A witness found this
-way is genuine; "no witness within the bound" is reported as `UNKNOWN`, never as a proof.
+**The function line.** Each audited function gets a block that starts with its name and the line
+of its `def`: `late_fee  late_fee.py:7`.
 
-### 7.7 The JSON report
+**Contract.** The clauses Custodes read, in the order of the file. A `requires` line is a
+*precondition*, what a caller must pass in; an `ensures` line is a *postcondition*, what the
+function promises about `result`, its return value. Everything below is about these clauses, so
+check that they are the ones you meant.
 
-`custodes audit --format json` writes the report's fields followed by the verdict:
+**Engine 1 checks.** Custodes works in four steps that reports call *engines*: Engine 1 checks the
+contract alone, Engine 4 the code against its contract, Engine 2 the mutants, and Engine 3 compares
+two contracts (`custodes diff`). This table holds Engine 1's questions about the contract alone,
+asked before any code runs. Each row is one question to Z3, the solver Custodes uses. `SAT` means Z3
+found an example that answers the question with yes, `UNSAT` means Z3 proved that there is none, and
+`UNKNOWN` means it could not decide. Whether `SAT` is good depends on the question. A *valid input*
+is an input that meets every precondition.
 
-```text
-tool, version, files, functions[], errors[], min_mks, passed, failure_reasons
-```
+| Row | The question | Good answer |
+|---|---|---|
+| `vacuous_precondition` | Is there any valid input? | `SAT` |
+| `unsatisfiable_spec` | Is there a valid input with a result the contract allows? | `SAT` |
+| `tautological_postcondition` | Is there a valid input with a result the contract forbids? | `SAT` |
+| `redundant_postcondition[i]` | Can this clause be false while all the others hold? | `SAT` |
+| `underspecified_output` | Is there a valid input with two different allowed results? | `UNSAT` |
+| `partial_postcondition[i]` | Can this clause crash (raise an error) on an input that the clauses before it accept? | `UNSAT` |
 
-Each entry of `functions` has `function`, `location`, `preconditions`, `postconditions`,
-`uses_real_abstraction`, `vacuity` (`checks`, `findings`, `halted_early`), `verification`
-(`status`, `mode`, `fallback_reason`, sample counts, `cross_check_samples` (the inputs a proof
-was cross-checked on, 0 when it could not be), `counterexample`, `failing_clauses`,
-`findings`), `mutation` (counts, `mks`, `threshold`, every mutant in `mutants` with `status`,
-`diff` and `witness`, `findings`) and `findings`. Each finding has `kind`, `severity`,
-`function`, `message`, `clause`, `location`, `witness`, `solver_status` and `details`. Two runs
-with the same input and seed give identical JSON apart from the `elapsed_ms` fields.
+The `redundant` rows appear only when there are two clauses or more of that kind (preconditions
+or postconditions), and the `partial` rows only for clauses that can crash, such as `xs[0]` or
+`a // b`. Here every answer is the good one except `redundant_postcondition[0]`: no input makes
+`result <= 20` (the first postcondition, counted from 0) false while the exact formula holds, so
+the clause adds nothing. The `ms` column is how long each question took.
 
-An integer too long for Python to print is written as the string `"<int with N decimal
-digits>"`, and non-finite floats as `null`.
+**Implementation.** `VERIFIED_PROVEN (symbolic)` means that Custodes translated the code into
+formulas and *proved* that it keeps its contract for every valid input. The `cross-checked` line
+says that it also ran the code on 50 *sampled* valid inputs, inputs it picked itself, and that
+they agree with the proof. In other reports this line can say:
 
-## 8. Command and configuration reference
+- `VERIFIED_BOUNDED (dynamic)`: the code was run on sampled inputs and none broke the contract.
+  This is evidence, not a proof ([section 9](#9-can-you-trust-a-green-result)).
+- `VIOLATED`, with a `counterexample:` line: an input on which the code breaks its contract
+  ([4.6](#46-code-that-breaks-its-own-contract)).
+- `UNKNOWN`: not decided, which fails the audit ([section 10](#10-common-problems)).
 
-Every command has `--help`. The defaults below are copied from it.
+**Mutation analysis.** Custodes made 17 small, deliberate bugs in the code (the 17 `candidates`),
+called *mutants*, such as `days > 10` changed to `days > 11` and `return 20` changed to `return 19`,
+and checked each one against the contract. A mutant is *killed* when the contract rejects it on some
+valid input. It *survives* when it returns a different answer that the contract still accepts. Two
+mutants here are *equivalent*: `days > 10` changed to `days >= 10` or `days > 9` gives the same fee
+for every valid input (at 10 days both rules give 20), so they are not bugs and are not counted. The
+*kill score* (MKS) is killed / (killed + survived), here 15/15 = 1.00, and the audit asks for at
+least 0.85. When mutants survive, the report lists up to five of them, each with a *witness*: an
+input on which the real code and the mutant give different answers, and the contract accepts both
+([2.2](#22-your-first-audit) shows one).
 
-### 8.1 `custodes`
+**Findings.** Everything that needs your attention, grouped by severity:
 
-```text
-Usage: custodes [OPTIONS] COMMAND [ARGS]...
-```
+- `CRITICAL`: a defect. Any critical finding fails the audit.
+- `WARNING`: something to look at. Most warnings leave the verdict alone. A few go with a failed
+  audit, such as `WEAK_SPEC` for a kill score below the minimum; the reasons for a failure are
+  always listed under the verdict.
+- `INFO`: a note on how a result was obtained, for example "checked on samples, not proved".
 
-| Option | Meaning |
+Here the one warning, `REDUNDANT_CLAUSE`, says that `result <= 20` follows from the other
+postcondition. You can delete it or keep it as documentation; the audit passes either way. Each
+finding says where it is (`location:`) and, when it is about one clause, which one.
+[Reference 6.4](REFERENCE.md#64-every-finding-kind) lists all 19 kinds.
+
+**Verdict.** `PASSED` or `FAILED`. A failed verdict lists every reason under it, one per line, as
+in [2.2](#22-your-first-audit).
+
+**Exit codes.** Every Custodes command ends with one of three exit codes, so CI can act on the
+result. For `custodes audit`:
+
+| Code | Meaning |
 |---|---|
-| `--version` | Show the Custodes version and exit (`custodes 0.1.0`). |
-| `--help` | Show the help and exit. |
+| `0` | Passed. |
+| `1` | The audit ran and failed: a critical finding, code that breaks its contract or could not be checked, a kill score below the minimum, or an undecided check. |
+| `2` | The audit could not run: nothing could be loaded, an option is wrong, or Custodes itself failed. |
 
-Commands: `audit`, `diff`, `disambiguate`, `bench`, `mcp`. Without a command, the help is
-printed and the exit code is 2.
+Exit code 1 never means a crash, and not every finding causes it: the audit above has a warning
+and exits 0. The other commands use the same three codes
+([Reference 7.7](REFERENCE.md#77-exit-codes)).
 
-### 8.2 `custodes audit PATH...`
+**JSON and SARIF.** `custodes audit --format json` prints the same report as one JSON object:
+every check, mutant and finding, then `passed` and `failure_reasons`. Use it in scripts; two runs
+on the same input give the same JSON apart from the timings.
 
-Audits every function with a contract in the given Python (`.py`) and SMT-LIB2 (`.smt2`, `.smt`)
-files and directories. Directories are searched recursively in sorted order; hidden
-directories, `__pycache__` and symbolic links to directories are skipped. A path that does not
-exist or cannot be read is a CRITICAL load error, and the other paths are still audited.
+`--format sarif` writes SARIF, the standard file format for the results of code-analysis tools.
+GitHub code scanning reads it and shows each finding on its line in the pull request
+([7.1](#71-block-weak-contracts-in-ci)). With `-o FILE` the report goes to the file, its format
+follows the file's extension, and the terminal shows a one-line summary:
 
-| Option | Default | Meaning |
-|---|---|---|
-| `-f, --format <terminal\|json\|sarif>` | sarif for an `--output` file ending in `.sarif`, json for one ending in `.json`, terminal otherwise | Output format. |
-| `--min-mks <float>` | `0.85` (range 0.0 to 1.0) | Minimum mutation kill score for the gate. |
-| `--timeout-ms <int>` | `5000` (range 1 to 4294967295) | Per-query Z3 timeout in milliseconds. |
-| `-o, --output <file>` | stdout | Write the report to this file and print a one-line summary instead. |
-| `--fn <str>` | all functions | Audit only the functions with this name. |
-| `--max-mutants <int>` | `50` (at least 1) | Most mutants evaluated per function. |
-| `--samples <int>` | `200` (at least 1) | Inputs sampled per function in dynamic mode. |
-| `--seed <int>` | `42` (range 0 to 4294967295) | Random seed for Z3 and the input samplers. |
-
-Exit codes: 0 when the gate passes, 1 when it fails, 2 when nothing could be loaded (every path
-failed to load, or `--fn` matched nothing) or on a usage or internal error. An audit that finds
-no function with a contract passes, with a warning on stderr. With `--output`, the summary looks
-like this:
-
-```console
-$ custodes audit fee.py -o fee-report.json
-Custodes 0.1.0: PASSED; 1 function in 1 file; findings: 0 critical, 0 warning, 0 info; JSON report written to fee-report.json
+```bash
+custodes audit src/ -o custodes.sarif
 ```
 
-### 8.3 `custodes diff FILE_A FILE_B`
+> **In short:** read a report from the top down: the contract, the checks on the contract, the
+> code, the mutants, the findings, and the verdict with its reasons.
 
-Checks whether two specs are equivalent (Engine 3) and shows distinguishing witnesses. Spec B's
-parameters are matched with spec A's by position.
+Details: [Reference 6](REFERENCE.md#6-reading-a-report).
 
-| Option | Default | Meaning |
-|---|---|---|
-| `--fn <str>` | none | Compare this function; without it each file must hold exactly one function with a contract. |
-| `-f, --format <terminal\|json>` | `terminal` | Output format. |
-| `--timeout-ms <int>` | `5000` | Per-query Z3 timeout in milliseconds. |
+## 9. Can you trust a green result?
 
-Exit codes: 0 when the specs are proved equivalent, 1 when they are inequivalent or the solver
-could not decide, 2 on errors (for example a file that does not exist).
+A `PASSED` verdict means that every check Custodes ran came out right. It does not mean that
+your code is correct. Before you rely on a green result, know these seven limits and what to look
+for in the report.
 
-### 8.4 `custodes disambiguate --req TEXT --sig TEXT`
+**Proved, or checked on samples?** Custodes can prove a result only for simple code without loops:
+assignments, `if`/`else`, `return`, `raise` and `assert`, calling only the built-in functions it
+knows, such as `len`, `abs`, `min` and `max`. Other code, for example with a loop, a slice or a call
+to one of your own functions, it runs on 200 *sampled* inputs, which it picks itself, and a bug that
+none of them reaches goes unnoticed. Sampled lists have at most 8 elements (unless the preconditions
+ask for longer ones), so this function, which goes wrong only on longer lists, passes:
 
-Generates candidate specs with an LLM, filters them (Engine 1) and clusters them (Engine 3). Needs
-the `[llm]` extra and credentials ([5.5](#55-disambiguate-an-english-requirement-with-an-llm)).
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--req <str>` | required | The requirement in natural language. |
-| `--sig <str>` | required | The Python signature, e.g. `"def withdraw(balance: int, amount: int) -> int"`. |
-| `--samples <int>` | `5` (at least 1) | Candidate specs to generate. |
-| `--model <str>` | `claude-opus-5-5` | The LLM. `claude` or `claude-...` uses Anthropic; `gpt`, `o1`, `o3`, `o4` (alone or followed by `-...`) use OpenAI. |
-| `-f, --format <terminal\|json>` | `terminal` | Output format. |
-| `--timeout-ms <int>` | `5000` | Per-query Z3 timeout in milliseconds. |
-
-Exit codes: 0 when every valid candidate falls into one cluster, 1 when the candidates disagree
-or none is valid, 2 on errors (no `[llm]` extra, no credentials, an API error, an unknown model
-prefix). LLM sampling is not deterministic.
-
-### 8.5 `custodes bench`
-
-Runs the RLVR benchmark: scores the gold specs, the traps, or LLM candidates
-([5.6](#56-rlvr-a-reward-for-spec-writing-models)).
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--suite <str>` | `starter` | A suite name in `custodes/bench/datasets`, or the path of a `.jsonl` suite file. |
-| `--evaluate-traps` | off | Also score every planted trap; each must be caught (offline self-test). |
-| `-f, --format <terminal\|json>` | `terminal` | Output format. The JSON fields are listed in [5.6](#56-rlvr-a-reward-for-spec-writing-models). |
-| `-j, --jobs <int>` | the usable CPUs, at most 4 | Tasks evaluated in parallel, each in a fresh interpreter; `1` runs them in this process. |
-| `--model <str>` | none | Score LLM-generated candidate specs from this model instead of the gold specs (needs the `[llm]` extra). Cannot be combined with `--evaluate-traps`. |
-| `--samples <int>` | 5 | Candidates per task; only with `--model`. |
-| `--timeout-ms <int>` | `5000` | Per-query Z3 timeout in milliseconds. |
-
-Exit codes without `--model`: 0 when every gold spec scores exactly 1.0 and (with
-`--evaluate-traps`) every trap is caught, 1 otherwise. With `--model`: 0 once every task is
-scored. 2 on errors, including (after the report) a task that could not be generated or scored.
-
-### 8.6 `custodes mcp`
-
-Runs the MCP stdio server ([5.3](#53-an-ai-coding-agent-loop-in-claude-code-mcp)). It takes no
-options. Configure it in your agent as the command `custodes mcp`. It exits 2 when the server is
-not available in the installation.
-
-### 8.7 Exit codes
-
-| Code | `audit` | `diff` | `disambiguate` | `bench` |
-|---|---|---|---|---|
-| 0 | gate passed | proved equivalent | one cluster | gold 1.0 and traps caught; with `--model`: all scored |
-| 1 | gate failed | inequivalent or undecided | disagreement or no valid candidate | a gold below 1.0 or a missed trap |
-| 2 | nothing loaded, usage or internal error | missing file, usage or internal error | LLM unavailable, usage or internal error | usage or internal error; with `--model`: a task not scored |
-
-An unexpected exception prints its traceback, then an `error: internal error: ... this is a bug
-in Custodes, please report it with the traceback above` line, and exits 2. If the reader of
-stdout goes away (for example `| head -1`), the command prints `error: the output could not be
-written: stdout was closed by its reader (broken pipe)` on stderr and exits 2. When stderr goes
-into the same closed pipe (`2>&1 | head -1`), that line cannot be written, and the exit code is
-still 2.
-
-### 8.8 Configuration (`AuditConfig`)
-
-The command-line options set some fields of `custodes.config.AuditConfig`; the Python API
-accepts all of them. The object is immutable and validated.
-
-| Field | Default | CLI option | Meaning |
-|---|---|---|---|
-| `timeout_ms` | 5000 | `--timeout-ms` | Per-query Z3 timeout (1 to 2³²−1 ms). |
-| `random_seed` | 42 | `audit --seed` | Seed for Z3 and the input sampler (0 to 2³²−1). |
-| `max_mutants` | 50 | `audit --max-mutants` | Mutants evaluated per function. `0` evaluates none, so the MKS is undefined (library only; the CLI requires at least 1). |
-| `dynamic_samples` | 200 | `audit --samples` | Valid inputs sampled in dynamic mode (Engines 2 and 4). The cross-check of a proof uses at most 50 (`custodes.engines.verifier.CROSS_CHECK_SAMPLES`). |
-| `min_mks` | 0.85 | `audit --min-mks` | The MKS the gate requires (0 to 1). |
-| `exec_timeout_s` | 2.0 | | Wall-clock limit of one sandboxed call, in seconds: a finite number above 0 and at most 31,536,000 (one year, `MAX_EXEC_TIMEOUT_S`). |
-| `exec_total_timeout_s` | 120.0 | | Wall-clock limit of one sandbox worker, in seconds; same range. |
-| `exec_memory_mb` | 2048 | | Address-space limit (`RLIMIT_AS`) of the worker, 64 to 8,796,093,022,207 (`MIN_EXEC_MEMORY_MB`, `MAX_EXEC_MEMORY_MB`); the bare worker already maps about 250 MB. |
-| `default_int_bound` | 1000 | | Magnitude used to *sample* integers that have no domain bounds. It does not restrict Z3 queries. |
-| `quantifier_bound` | 8 | | Range limit of the bounded-quantifier retry (1 to 64). |
-| `minimize_witnesses` | `True` | | Ask Z3 for small witnesses. |
-| `replay_witnesses` | `True` | | Re-run symbolic witnesses in Python to cross-check them. |
-
-`diff`, `disambiguate` and `bench` use the defaults except `timeout_ms`. The MCP server uses the
-defaults except `min_mks`, which each `audit_python_spec` call sets.
-
-A value outside its range is a `pydantic.ValidationError` (`inf` gives "Input should be a finite
-number"). `model_copy(update=...)` skips that validation; the sandbox then refuses to start, with
-the reason `cannot start the sandbox worker: exec_total_timeout_s=inf is not a number of seconds
-above 0 and at most 3.1536e+07 (MAX_EXEC_TIMEOUT_S)`. A function that must run in the sandbox
-(dynamic mode) is then `UNKNOWN` with an `IMPL_UNVERIFIED` finding that gives this reason, and
-its mutants cannot be classified, so the gate fails. A proof stays `VERIFIED_PROVEN`, with a
-`PROOF_UNCHECKED` note that gives the reason.
-
-### 8.9 Determinism
-
-- Z3 runs with a fixed seed (`--seed`, default 42) and a per-query time limit. Each query runs in
-  a fresh Z3 context.
-- The input sampler's random source is seeded from `--seed` alone; it does not depend on other
-  modules in the process, and it writes no files. The sandbox worker sets `PYTHONHASHSEED=0` and
-  calls `random.seed(0)` before loading each module.
-- Mutants and samples are generated in a fixed order, and reports contain no timestamps. Two
-  runs over the same input give identical JSON apart from `elapsed_ms` (checked for this manual:
-  two runs of an audit in dynamic mode gave identical JSON; a run with `--seed 7` gave different
-  JSON).
-- Caveats: inside one long-running process, earlier work was observed to change whether a
-  quantified query comes back `UNKNOWN` and which genuine witness is shown (ADR 0010). The cause
-  found, definitions that SMT-LIB files parsed earlier left in Z3's main context, is fixed
-  (ADR 0019); fresh processes give identical reports. The sandbox's time limits are wall-clock
-  limits, so a slow function can time out on a heavily loaded machine, and in an audit a call
-  that times out counts as a violation. LLM sampling is not deterministic.
-
-### 8.10 Environment variables
-
-| Variable | Used by | Effect |
-|---|---|---|
-| `CUSTODES_RUNTIME_CHECK` | the decorators | `1`, `true`, `yes` or `on` at import time turns on runtime contract checks ([5.8](#58-runtime-contract-checking-in-tests)). |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` | `disambiguate`, `bench --model` with Claude models | Credentials (a profile from `ant auth login` also works). |
-| `OPENAI_API_KEY` | `disambiguate`, `bench --model` with OpenAI models | Credentials. |
-| `COLUMNS` | the terminal report | Width of the text when the output is not a terminal (80 by default). |
-
-## 9. Limits: when not to trust a result
-
-Read this section before you rely on a green result.
-
-**`VERIFIED_BOUNDED` is not a proof.** Symbolic translation covers loop-free bodies built from
-assignments, `if`/`elif`/`else`, `return`, `raise` and `assert`. Code with loops, calls to
-non-builtin functions (recursion included), list literals or other statements is checked on
-sampled inputs only (200 by default). A bug that the samples do not reach is not found.
-
-**The sampler has known gaps.** Sampled strings are printable ASCII and sampled lists have at
-most 8 elements, unless the preconditions cannot be met that way (Z3 is then asked again without
-these limits). Integers without domain bounds are drawn mostly within ±1000
-(`default_int_bound`), plus boundary values and values that Z3 finds for the comparisons in your
-preconditions and branch tests. This function has a bug that only shows on lists of 9 or more
-elements, and the audit passes:
-
+<!-- file: docs/examples/trust/count.py -->
 ```python
 from custodes import ensures
 
@@ -3704,29 +3108,32 @@ def count(xs: list[int]) -> int:
     return n
 ```
 
+<!-- cwd: docs/examples/trust -->
 ```console
-$ custodes audit long_lists.py
+$ custodes audit count.py
 ...
 Implementation: VERIFIED_BOUNDED (dynamic)
     dynamic because: line 7: loops are not supported (only loop-free code is
     translated symbolically)
     samples: 200 tested, 0 not run, 0 inconclusive
-Mutation analysis (dynamic): MKS 1.00 (13/13) meets the threshold 0.85
 ...
 Verdict: PASSED
+$ python -c "from count import count; print(count([1] * 9))"
+10
 ```
 
-The same applies to mutation analysis in dynamic mode: a mutant that only differs outside the
-sampled inputs is counted as undecided, not killed.
+On a list of nine elements the function returns 10, and the audit never tried one. The word to
+look for is `VERIFIED_BOUNDED`: "no sample broke the contract". Only `VERIFIED_PROVEN` means
+"proved for every valid input", that is, every input that meets the preconditions. Treat a
+bounded result like a good test run, keep your own tests for large or unusual inputs, and write
+the logic without loops where you want a proof. A `Mutation analysis (dynamic)` line means that
+the mutants, the deliberate bugs of [2.2](#22-your-first-audit), were judged on samples too.
 
-**Floats are analysed as real numbers.** Z3 treats `float` as exact real numbers: no rounding,
-`inf` or `nan`. Of float overflow, only the `OverflowError` that Python raises when it converts
-an `int` of magnitude 2¹⁰²⁴ − 2⁹⁷⁰ or more to `float` is modelled (for example `float(n)`, or
-`n * 0.5` with an `int` `n`). A proof about floats holds for real numbers, not for Python floats.
-Three things check it against Python: Engine 2 runs the mutants whose verdicts rest on the
-abstraction, witnesses are replayed, and Engine 4 cross-checks its proof on up to 50 sampled
-inputs. Z3 proves this contract, and the cross-check refutes the proof:
+**Floats are treated as exact real numbers.** When Z3 reasons about `float` values, it uses exact
+arithmetic, without Python's rounding. In exact arithmetic `amount / 3 * 3 == amount` always
+holds, so Z3 proves this contract:
 
+<!-- file: docs/examples/trust/third.py -->
 ```python
 from custodes import ensures, requires
 
@@ -3737,267 +3144,203 @@ def third(amount: float) -> float:
     return amount / 3
 ```
 
+<!-- cwd: docs/examples/trust -->
 ```console
-$ custodes audit split.py
+$ custodes audit third.py
 ...
 Implementation: VIOLATED (dynamic)
     dynamic because: Z3 proved the contract, but running the implementation on
     sampled valid inputs to cross-check the proof contradicts it (the float ->
     Real abstraction)
-    samples: 50 tested, 0 not run, 0 inconclusive
-    counterexample: amount=2.2250738585072014e-308 ->
-    result=7.41691286169067e-309
-    failing clause: `result * 3 == amount`
-...
-Findings (1 critical, 1 warning, 2 info)
-    CRITICAL (1)
-        CRITICAL  IMPL_VIOLATION  in `third`
-            `third` violates postcondition `result * 3 == amount` (line 5) on
-            the valid input amount=2.2250738585072014e-308: it returns
-            7.41691286169067e-309. Found by running the implementation on 50
-            sampled valid inputs to cross-check Z3's proof (see
-            PROOF_CONTRADICTED): 2 violate the contract; this is the smallest.
-...
-    WARNING (1)
-        WARNING  PROOF_CONTRADICTED  in `third`
-            Z3 proved that `third` satisfies its contract, but running the
-            implementation in Python contradicts the proof on the valid input
-            amount=2.2250738585072014e-308 (see the IMPL_VIOLATION finding):
-            `third` involves `float`, which Z3 analyses as exact real arithmetic
-            (ADR 0004), while Python rounds every float operation to an IEEE 754
-            double and can overflow to inf or produce nan: the proof holds for
-            the real-number abstraction only. Python is the reference semantics,
-            so the verdict is VIOLATED.
-            location: split.py:6
-    INFO (2)
-        INFO  FLOAT_ABSTRACTION  in `third`
-            `float` values are analysed as exact real numbers (Z3 Real):
-            floating-point rounding, inf and nan are not modelled, and of float
-            overflow only the OverflowError of converting an `int` of magnitude
-            2**1024 - 2**970 or more to `float` is (ADR 0004). Verdicts and
-            witnesses about float values hold for this real-number abstraction.
 ...
 Verdict: FAILED
 ...
+$ python -c "print(0.9 / 3 * 3)"
+0.8999999999999999
 ```
 
-Only 2 of the 50 samples broke the contract, and an ordinary value breaks it too: in Python,
-`third(0.9)` returns `0.3`, and `0.3 * 3` is `0.8999999999999999`. With runtime checks on, that
-call fails:
+Python rounds, so `amount / 3 * 3` is not always `amount`. Custodes checks every proof about the
+code by also running the code on up to 50 sampled inputs; here 2 of them broke the contract, so
+Python wins and the verdict is `VIOLATED`. That safety net is sampling too: when no sample hits
+the rounding, the proof stands. Write float postconditions with a tolerance, such as
+`abs(result * 3 - amount) <= 1e-9 * amount`
+([Reference 5.3](REFERENCE.md#53-patterns-for-strong-postconditions)), and read every
+`FLOAT_ABSTRACTION` note in the findings as a reminder to test with actual Python floats.
 
-```text
-custodes.contracts.ContractViolation: postcondition `result * 3 == amount` of `third` violated (amount=0.9, result=0.3)
-```
+**An undecided check is never a pass.** Z3, the solver Custodes uses, can fail to decide a question,
+for example when it runs out of time or the arithmetic is too hard. Custodes then reports `UNKNOWN`
+and never counts it as passed. If the question was whether the contract says anything at all, the
+audit fails. If it was whether the code keeps its contract, Custodes runs the code on samples
+instead, and the result is `VERIFIED_BOUNDED` (or `VIOLATED`, or `UNKNOWN`, which fails the audit),
+never proved. Mutants it could not judge are left out of the kill score (the share of deliberate
+bugs that the contract catches), but if counting them as survivors would bring the score below the
+minimum, the audit fails. An undecided minor check (a redundant clause, more than one allowed
+answer, a clause that can crash) only adds a `SOLVER_UNKNOWN` warning, so read the warnings of a
+green result too. [Section 10](#10-common-problems) shows what to do.
 
-The cross-check is sampling, so a passing cross-check is not a proof about Python floats: the
-relative-tolerance contract of [6.3](#63-patterns-for-strong-postconditions) passes the gate,
-yet fails for `5e-324`. Use tolerances for float postconditions and treat every
-`FLOAT_ABSTRACTION` note as a reason to test with real values.
+**Custodes cannot know whether the contract is the right one.** It checks that a contract says
+something, that it is strong enough to catch bugs, and that the code keeps it. It cannot check
+that the contract describes what you wanted. Here is the buggy discount from the quick start
+([2.3](#23-make-the-contract-say-what-you-mean)) with a postcondition copied from its code:
 
-**Strings.** Z3 strings hold characters up to U+2FFFF; Python strings go up to U+10FFFF. Results
-about `str` hold for strings without the higher characters (`STRING_ABSTRACTION`).
-
-**What is audited.** Only module-level functions with at least one clause, with the supported
-types (`int`, `float`, `bool`, `str`, `list` of those). `async def` functions and `dict`,
-`tuple`, `None` or class types are load errors. Contracts on methods, on nested functions and
-on functions defined inside module-level blocks are not audited; each is a CRITICAL load error
-([6.2](#62-what-custodes-reads)), so the gate fails instead of passing without checking them:
-
+<!-- file: docs/examples/trust/copied.py -->
 ```python
 from custodes import ensures, requires
 
 
-@requires("n >= 0")
-@ensures("result == n + 1")
-def succ(n: int) -> int:
-    return n + 1
-
-
-class Account:
-    @requires("amount > 0")
-    @ensures("result >= 0")
-    def withdraw(self, amount: int) -> int:
-        return -amount
+@requires("price >= 0")
+@requires("0 <= percent <= 100")
+@ensures("result == price - price * percent // 100")
+def apply_discount(price: int, percent: int) -> int:
+    """The price in cents after a percentage discount, rounded down to whole cents."""
+    return price - price * percent // 100
 ```
 
+<!-- cwd: docs/examples/trust -->
 ```console
-$ custodes audit mixed.py
-Custodes 0.1.0: 1 function audited in 1 file
-files: mixed.py
+$ custodes audit copied.py
 ...
-File-level errors (1)
-    CRITICAL  UNSUPPORTED_SPEC  in `Account.withdraw`
-        mixed.py:13: `Account.withdraw`: has a contract (`@requires('amount >
-        0')`), but contracts on methods are not audited (Custodes audits
-        module-level functions only).  Put the contract on a module-level
-        function that holds the logic (the method can call it), or remove it
-        location: mixed.py:13
-
-Verdict: FAILED
+Implementation: VERIFIED_PROVEN (symbolic)
 ...
-$ echo $?
+Mutation analysis (symbolic): MKS 1.00 (8/8) meets the threshold 0.85
+...
+Verdict: PASSED
+$ python -c "from copied import apply_discount; print(apply_discount(1, 1))"
 1
 ```
 
-`succ` is audited and passes; `Account.withdraw`, which breaks its contract, is not audited, and
-the report says so. When a file has only method contracts, nothing is audited and the exit code
-is 2.
+Every check passes, yet a 1% discount on 1 cent still charges 1 cent, where the docstring says
+to round 0.99 down to 0. A contract copied from the code agrees with the code, bugs included.
+Write contracts from the requirement, compare two specs written separately
+([5.1](#51-did-the-meaning-change-compare-two-specs)), find the open questions in a requirement
+([5.2](#52-find-the-ambiguity-in-a-requirement)), and have a person read the clauses.
 
-**Code that changes names at run time.** The symbolic translation assumes that each name in the
-body means what the module text says. Module code that can change that makes the function
-dynamic (sampled, not proved), with a reason such as ``the module assigns `builtins.abs` (line
-5), which can change at run time what `magnitude` or the names it uses refer to``. This is
-detected by reading the module text: binding `__builtins__`; calling `globals`, `vars`,
-`setattr`, `delattr`, `exec` or `eval` anywhere in the module (and `locals()` at module level);
-using `sys.modules`; assigning or deleting an attribute of `builtins`, of `__builtins__`, of a
-module-level function (`f.__code__ = ...`), or any dunder attribute. It is a quick screen, not a
-proof: code that rebinds names without spelling it out in the module (for example by importing
-the module itself) and changes made by other modules are not detected. The cross-check of a
-proof can still catch such a change when it alters what the samples return; the
-`PROOF_CONTRADICTED` message then says that Custodes' model of the function does not match
-what Python runs.
+**Only some functions are audited.** Custodes audits functions defined at the top level of a
+module, with parameters and results of type `int`, `float`, `bool`, `str` or lists of these. A
+contract it cannot audit, such as one on a method, is an error that fails the audit rather than
+being skipped in silence. One case does pass: a path with no contracts at all, which only prints
+a warning ([section 10](#10-common-problems)).
+[Reference 5.2](REFERENCE.md#52-what-custodes-reads) lists every place a contract can and cannot
+go.
 
-**List parameters can be one object.** Python lets a caller pass the same list for two
-parameters (`f(a, a)`). For two list parameters of the same declared type, Engine 4 models
-this, so a proof also holds for such calls. A counterexample that needs it says so, and it is
-not replayed, because the sandbox passes every input as a separate value (`alias.py`):
+**A range on the inputs hides everything outside it.** `@spec_meta(domain_bounds=...)` works like
+a precondition: no check looks at inputs outside the range, so code that runs only there is never
+checked, and the result can still be a perfect kill score. Take ranges from the requirement, and
+report a result with its range ("passes for 0 <= n <= 100"). Many `equivalent` mutants are a sign
+that a range hides a branch
+([Reference 5.4](REFERENCE.md#54-common-mistakes-and-how-custodes-reports-them)).
 
-```python
-from custodes import ensures
+**The sandbox runs your code, and it is not a security boundary.** To check the code and its
+mutants, Custodes imports your module and calls your function in a separate process, the
+*sandbox*, with limits on time and memory. The sandbox does not isolate files or the network:
+the code under audit can read and write your files and use the network, as it would if you ran
+it yourself. Never audit code you would not run, and do not let an AI agent send untrusted code
+to Custodes' tools for agents ([6.3](#63-the-agents-loop-audit-fix-repeat)). Reading a
+contract never runs anything; only these checks do.
 
+> **In short:** trust `VERIFIED_PROVEN` for what the contract says, treat `VERIFIED_BOUNDED` as a
+> good test run, be careful with floats, and remember that Custodes cannot tell whether the
+> contract is the one you wanted.
 
-@ensures("result == len(ys)")
-def extend_and_count(xs: list[int], ys: list[int]) -> int:
-    xs += ys
-    return len(ys)
-```
+Details: [Reference 8](REFERENCE.md#8-limits-when-not-to-trust-a-result).
 
-```console
-$ custodes audit alias.py
-...
-Implementation: VIOLATED (symbolic)
-    counterexample: xs=[0], ys=[0] -> result=2
-    note: with `xs` and `ys` the same list object; the sandbox passes every
-    input as a separate value, so this counterexample is not replayed
-    failing clause: `result == len(ys)`
-...
-```
+## 10. Common problems
 
-When `ys` is the same list as `xs`, `xs += ys` makes `ys` grow too. Lists of different element
-types (`list[int]` and `list[float]`) are still assumed to be different objects.
+Each problem below starts with the message you see, then shows a real run and what to do. The
+examples are in [`docs/examples/problems/`](examples/problems/).
 
-**Z3 can be undecided.** Nonlinear arithmetic, quantifiers and some sequence formulas can make
-Z3 answer `UNKNOWN`. `UNKNOWN` never passes, so the cost is a failed gate, not a false pass.
-Z3's time limit is not a hard wall clock: rare nonlinear real queries can run longer than it.
+**"error: nothing was audited" and exit code 2.** Custodes could not load anything. The
+`File-level errors` block of the report says why. The two most common causes are a wrong path
+and a `--fn` name that has no contract:
 
-**Bounded quantifier retries.** A witness found with quantifier ranges limited to 8 indices is
-real. The absence of one is not a proof and is reported as `UNKNOWN`.
-
-**Proof by induction is out of reach.** Z3 cannot prove some equivalences that need induction,
-for example "all pairs are sorted" against "adjacent pairs are sorted". Such specs are reported
-`UNKNOWN`, not equivalent.
-
-**Custodes cannot judge intent.** A precise, strong contract can still describe the wrong
-behaviour. A contract copied from the code passes every check. Compare with independently
-written specs, ask the requirement's owner the questions that `diff` and `disambiguate` produce,
-and review the contract text.
-
-**SMT-LIB2: Custodes' convention only.** Raw verification conditions from Dafny, Verus or Lean
-(with uninterpreted functions, datatypes or `declare-sort`) are not accepted; a translation step
-would be needed and has not been built.
-
-**How the sandbox runs your code.** Engines 2 and 4 write the module (the original or a mutant)
-to a temporary copy and import it there as a module named `__custodes_target__`, so an
-`if __name__ == "__main__":` block does not run. The module stays in `sys.modules` while its
-functions are called, so `pickle`, `copy` and `typing.get_type_hints` find its classes. The
-copy holds the text as Custodes decoded it; an encoding declaration (`# -*- coding: latin-1
--*-`) is rewritten to UTF-8, so the copy runs the same characters as the original file. Imports
-work as they would for the file itself:
-
-- A module that is not in a package is imported from its own directory, which is also the
-  working directory, as for `python path/to/module.py`.
-- A module inside a package (directories that hold an `__init__.py` and have identifier names)
-  is loaded as `python -m pkg.mod`, run from the package root, would load it: relative imports
-  (`from .rates import rate`) and imports of its own package work. The module's own directory
-  is on `sys.path` too, after the package root, and it is the working directory. A directory
-  without `__init__.py` (a namespace package) counts as a plain directory, so relative imports
-  there fail with an `import failed` error.
-- Through the MCP tools there is no file: the module runs in a scratch directory.
-
-User code sees real standard streams: `sys.stdin` reads nothing, and `sys.stdout` and
-`sys.stderr` write to `/dev/null` (they have `.buffer` and `.fileno()`). The jobs of one worker
-process share interpreter state: modules imported from outside the module's directories,
-`os.environ`, and changes to `builtins`. A module that rebinds a builtin (`builtins.str = int`)
-can therefore break later jobs of the same worker, for example its mutants. The worker's own
-reporting does not use the patched names, so it cannot be corrupted that way.
-
-**The sandbox is not a security boundary.** Engines 2 and 4 run your implementation and its
-mutants in a worker process with a per-call timeout, an overall time limit, memory and CPU
-limits, and no core dumps. It has **no filesystem or network isolation**. Code under audit can
-read and write your files and use the network. Never audit untrusted code, and never let an
-agent send untrusted code to the MCP tools. (Reading a spec never runs it: files are parsed with
-`ast` or an s-expression reader.)
-
-**The LLM features need keys and are not deterministic.** `disambiguate` and `bench --model` need
-the `[llm]` extra, credentials and network access; two runs can give different candidates. They
-have been tested with fake clients and the real SDKs against a local fake transport, not against
-the live APIs.
-
-**Platform.** Custodes needs Python 3.11 or later and is tested on Linux with Python 3.11 to
-3.15. The sandbox uses POSIX resource limits, and its clean-up of escaped processes works
-on Linux only.
-
-## 10. Troubleshooting and FAQ
-
-**"error: nothing was audited: 1 load error (listed in the report)" and exit code 2.** Nothing
-could be loaded. Read the `File-level errors` section above it. Three real examples, from three
-separate runs:
-
+<!-- cwd: docs/examples/problems -->
 ```console
 $ custodes audit nosuch.py
 ...
+File-level errors (1)
     CRITICAL  UNSUPPORTED_SPEC  in `<file>`
         nosuch.py: no such file or directory: `nosuch.py`
 ...
-$ custodes audit examples/withdraw.py --fn deposit
+error: nothing was audited: 1 load error (listed in the report)
+$ echo $?
+2
+$ custodes audit fee.py --fn deposit
 ...
-    CRITICAL  UNSUPPORTED_SPEC  in `deposit`
-        no spec'd function `deposit` in examples/withdraw.py
+        no spec'd function `deposit` in fee.py
 ...
+```
+
+Check the path, or the function name. ("spec'd function" means a function with a contract.) When
+some other function was audited, the same errors fail the audit with exit code 1 instead.
+
+**"nothing was checked", but the audit passed.** A path that holds no function with a contract
+gives a green result, with a warning:
+
+<!-- cwd: docs/examples/problems -->
+```console
+$ custodes audit plain.py
+...
+Verdict: PASSED
+warning: no spec'd function found in 1 file; nothing was checked (are these the right paths?)
+$ echo $?
+0
+```
+
+In CI this can hide a typo in a path. Check that the first line of the report counts the
+functions you expect, for example `Custodes 0.1.0: 12 functions audited in 4 files`.
+
+**"invalid ensures clause: unsupported call".** A clause uses something outside the clause
+language, here the string method `startswith`:
+
+<!-- cwd: docs/examples/problems -->
+```console
 $ custodes audit codes.py
 ...
     CRITICAL  UNSUPPORTED_SPEC  in `is_internal`
-        codes.py:5: `is_internal`: invalid ensures clause: unsupported call
+        codes.py:4: `is_internal`: invalid ensures clause: unsupported call
         `code.startswith` (in `result == code.startswith('X')`, column 10)
 ...
 ```
 
-The first is a wrong path, the second a `--fn` name that does not exist, the third a construct
-outside the clause language ([6.1](#61-the-clause-language)); `codes.py` had the postcondition
-`result == code.startswith('X')` on line 5. If other files loaded, the same errors fail the gate with exit
-code 1 instead.
+Clauses can use operators, comparisons, `len`, `abs`, `min`, `max`, indexing and a few more
+([3.2](#32-what-you-can-write-in-a-clause)), but no method calls and no other functions. Say the
+same thing with what is supported:
 
-**Other load errors you may see.** The messages, as the JSON report and the failure reasons give
-them:
-
-```text
-unsupported.py:5: `count_keys`: unsupported type `dict[str, int]` for parameter `d`
-unsupported.py:10: `no_annotation`: missing type annotation for return type of `no_annotation`
-unsupported.py:14: `sort_list`: invalid ensures clause: unsupported function `sorted` (in `result == sorted(xs)`, column 10)
+<!-- excerpt: docs/examples/problems/codes_fixed.py -->
+```python
+@ensures("result == (len(code) > 0 and code[0] == 'X')")
 ```
 
-The first is a `dict` parameter, the second a function without a return annotation, the third a
-call to `sorted` in a clause.
-
-**The audit passed but checked nothing.** `warning: no spec'd function found in 1 file; nothing
-was checked (are these the right paths?)`. The paths contain no module-level function with a
-contract. Check the paths. (A contract on a method or a nested function is not this case: it is
-a load error, see [6.2](#62-what-custodes-reads).)
-
-**Exit code 2 with a "Usage:" message.** An option is wrong. For example:
-
+<!-- cwd: docs/examples/problems -->
 ```console
-$ custodes audit examples/withdraw.py --min-mks 1.5
+$ custodes audit codes_fixed.py
+...
+Verdict: PASSED
+```
+
+**"unsupported type".** Custodes handles `int`, `float`, `bool`, `str` and lists of these. A
+`dict`, a tuple, `None` or a class in the signature stops the audit of that function:
+
+<!-- cwd: docs/examples/problems -->
+```console
+$ custodes audit counts.py
+...
+        counts.py:5: `total`: unsupported type `dict[str, int]` for parameter
+        `counts`
+...
+```
+
+Put the logic you want checked into a function that takes supported types (here, a
+`list[int]` of the counts), and call it from the original. The same advice applies to
+`contracts on methods are not audited`: move the contract to a top-level function that does the
+work, and let the method call it ([Reference 5.2](REFERENCE.md#52-what-custodes-reads) lists every
+case).
+
+**"Usage:" and exit code 2.** An option is wrong. The last line names it:
+
+<!-- cwd: docs/examples/problems -->
+```console
+$ custodes audit fee.py --min-mks 1.5
 Usage: custodes audit [OPTIONS] {PATH}...
 Try 'custodes audit --help' for help.
 
@@ -4006,87 +3349,184 @@ $ echo $?
 2
 ```
 
-Other examples: `custodes diff` with a missing file (`Error: Invalid value for 'FILE_B': file
-'examples/nothing.py' does not exist.`), `bench --samples 3` without `--model` (`--samples needs
---model`), `bench --model ... --evaluate-traps` (`--evaluate-traps cannot be combined with
---model`), `bench --suite nosuch` (`error: unknown benchmark suite 'nosuch' (available:
-starter)`).
+**"the solver could not decide".** Z3, the solver Custodes uses, ran out of time on a check about
+the contract itself. Multiplying two unknowns is among the hardest things to ask of it. This
+precondition asks for a floor of exactly 1,022,117 tiles, so Z3 would have to factor that number
+to find a valid input:
 
-**`diff` says "must contain exactly one spec'd function".** A file has several functions with
-contracts. Pass `--fn NAME`.
-
-**The LLM commands exit 2 at once.** They need the `[llm]` extra and credentials. The messages
-say what is missing:
-
-```text
-error: No Anthropic credentials found: set the ANTHROPIC_API_KEY environment variable (or sign in with `ant auth login`) to use Claude models.
-error: No usable OpenAI credentials: set the OPENAI_API_KEY environment variable to use OpenAI models (...)
-error: No LLM provider for model 'llama-3': supported model-name prefixes are 'claude', 'gpt', 'o1', 'o3', 'o4' (for example 'claude-opus-5-5').
+<!-- excerpt: docs/examples/problems/tiles.py -->
+```python
+@requires("rows > 1 and cols > 1")
+@requires("rows * cols == 1022117")
+@ensures("result == rows + cols")
+def border(rows: int, cols: int) -> int:
 ```
 
-**A check is `UNKNOWN` and the gate fails.** Try, in this order:
+<!-- cwd: docs/examples/problems -->
+```console
+$ custodes audit tiles.py --timeout-ms 300
+...
+    vacuous_precondition         UNKNOWN   301.0
+...
+Verdict: FAILED
+    - `border`: the solver could not decide the hard-gate checks
+      vacuous_precondition, unsatisfiable_spec, tautological_postcondition; an
+      undecided check is not a pass
+...
+$ echo $?
+1
+```
 
-1. Raise the time limit: `--timeout-ms 20000`. CI machines are often slower than yours.
-2. Add realistic domain bounds with `@spec_meta(domain_bounds=...)`.
-3. Simplify the clause: split it, avoid nonlinear terms (a variable times a variable), avoid
-   nested quantifiers.
+(The limit of 300 ms keeps the example quick. With the default of 5000 ms per question, the
+result is the same, only slower.) An undecided check fails the audit, because Custodes does not
+count what it could not decide as a pass. Try, in this order:
 
-**`IMPL_UNVERIFIED` / "the implementation is not verified (unknown)".** Engine 4 found no
-violation but also no conclusive evidence. Common causes: the module fails to load in the sandbox
-(an import that is not available, top-level code that fails or does not finish), the sampler
-found no valid input, or the postconditions could not be evaluated within the evaluator's
-resource limit. The finding's message and the `dynamic because:` line say which. A call that
-does not finish within the per-call limit (2 s by default) is not in this list: it makes the
-implementation `VIOLATED`, with `note: timed out (call did not finish within 2 s)`.
+1. Give each input a realistic range. A range applies to every check, and it often turns a hard
+   question into an easy one. `tiles_bounded.py` adds one line above the contract:
 
-**My function uses a loop; can I get a proof?** Not for the loop itself: loops are always checked
-by sampling. You can still get a strong result: a high MKS from dynamic mutation analysis, and
-realistic domain bounds so that the samples cover the inputs that matter.
+   <!-- excerpt: docs/examples/problems/tiles_bounded.py -->
+   ```python
+   @spec_meta(domain_bounds={"rows": (2, 2000), "cols": (2, 2000)})
+   ```
 
-**Why is a mutant "equivalent"?** Z3 proved that it returns the same as the original on every
-valid input (for example `amount < 100` → `amount <= 100` in `fee`, because `100 // 20` is 5).
-Equivalent mutants are not counted. Many of them can mean dead code under your preconditions or
-bounds ([6.4](#64-common-mistakes-and-how-custodes-reports-them)).
+   <!-- cwd: docs/examples/problems -->
+   ```console
+   $ custodes audit tiles_bounded.py
+   ...
+       vacuous_precondition         SAT      233.8
+   ...
+   Verdict: PASSED
+   ```
 
-**A surviving mutant looks correct.** Check the implementation line first. If the implementation
-is `VIOLATED`, a "survivor" can be a correct program that differs from the wrong original; the
-report says so under the surviving mutants. Fix the violation and audit again
-([5.3](#53-an-ai-coding-agent-loop-in-claude-code-mcp)).
+   Import `spec_meta` from `custodes`, as you import `requires` and `ensures`. A range works like
+   a precondition: no check looks at inputs outside it. So take the range from the requirement,
+   and report the result with it ("passes for 2 <= rows <= 2000",
+   [section 9](#9-can-you-trust-a-green-result)).
+2. Raise the limit, for example `--timeout-ms 20000`. CI machines are often slower than yours.
+3. Simplify the clause: split it in two, or avoid multiplying a variable by a variable.
 
-**A proof was turned into `VIOLATED`.** Z3 proved the contract, but running the code on a
-sampled input broke it; a `PROOF_CONTRADICTED` warning says why. With `float` values this is the
-real-number abstraction: use a tolerance ([6.3](#63-patterns-for-strong-postconditions)). With a
-call that timed out, the input may only need more time than the per-call limit. If no
-abstraction explains it, Custodes' model of the function does not match what Python runs;
-please report it.
+**"the implementation is not verified (unknown)".** Custodes could not run the code. A common
+cause is a module that fails to import where the audit runs. `needs_lib.py` starts with:
 
-**The terminal output wraps strangely.** Without a terminal, the report is 80 columns wide; set
-`COLUMNS` (for example `COLUMNS=120`) or use `--format json`.
+<!-- excerpt: docs/examples/problems/needs_lib.py -->
+```python
+import yaml_settings_xyz  # installed on your laptop, but not where the audit runs
+```
 
-**How long does an audit take?** A small loop-free function takes about a second end to end:
-`custodes audit examples/withdraw.py` took 1.0 s, including the start of Python and the
-sandbox run that cross-checks the proof. Dynamic mode, quantifiers and Z3 timeouts (5 s each by
-default) add time. On the shared, loaded development machine, with 4 jobs, `custodes bench`
-took 29.7 s and `custodes bench --evaluate-traps` 87.6 s in the runs for this manual.
+<!-- cwd: docs/examples/problems -->
+```console
+$ custodes audit needs_lib.py
+...
+Implementation: UNKNOWN (dynamic)
+...
+        WARNING  IMPL_UNVERIFIED  in `count`
+            `count` could not be verified: the implementation could not be
+            loaded in the sandbox: import failed: ModuleNotFoundError: No module
+            named 'yaml_settings_xyz'. This is not a pass.
+...
+Verdict: FAILED
+    - `count`: the implementation is not verified (unknown)
+...
+```
 
-**Can I run Custodes on code from the internet, or let an agent run arbitrary code through it?**
-No. The sandbox is not a security boundary ([section 9](#9-limits-when-not-to-trust-a-result)).
+Install your project's dependencies where Custodes runs (in CI too; the GitHub Action cannot,
+see [7.1](#71-block-weak-contracts-in-ci)), and keep the module's top-level code free of work
+that can fail or wait, such as reading a file or opening a connection.
 
-## 11. Other documents
+For loop-free code, the same import failure does not fail the audit: the proof stands, the
+`cross-checked:` line says `no`, and an INFO note, `PROOF_UNCHECKED`, gives the import error. Look
+for `cross-checked: no` in CI output.
 
-| Document | Contents |
+**`VIOLATED` with `note: timed out`.** When Custodes checks code by running it on samples, each call
+of your function may take at most 2 seconds, and a call that takes longer counts as a violation,
+with that input as the counterexample. Keep the audited function fast on small inputs (move slow
+input and output out of it), or raise `exec_timeout_s` in `AuditConfig` from the Python API
+([7.3](#73-use-custodes-from-python)); the command line has no option for it. Slow CI machines make
+this more likely.
+
+**With Claude Code.**
+
+- `/mcp` shows `custodes` as failed. The plugin needs `uv` on `PATH`, and its first start needs
+  network access to download Custodes. A server added with `claude mcp add` needs `custodes` on
+  Claude Code's `PATH` ([6.2](#62-set-up-claude-code)).
+- Claude's command fails with `custodes: command not found`. Claude Code was started without the
+  project's virtual environment active. Start it from a shell where the environment is active, or
+  use `.venv/bin/custodes` ([6.2](#62-set-up-claude-code)).
+- The hook never seems to run. Check that `/hooks` lists the `PostToolUse` entry, that
+  `.claude/settings.json` is valid JSON, and that the Python path in its command exists. Claude
+  Code normally picks up changes to the file during a session; if not, start a new one.
+- The hook prints `custodes is not installed for <python>`. Install Custodes in the Python that
+  the hook's command names ([6.5](#65-make-the-audit-automatic-with-a-hook)).
+
+**Smaller things.**
+
+- The report wraps oddly in CI logs: without a terminal it is 80 columns wide. Set `COLUMNS=120`,
+  or use `--format json`.
+- `custodes disambiguate` or `custodes bench --model` stops at once with exit code 2: they need
+  `pip install "custodes[llm]"` and an API key, and the message says which one is missing.
+- A surviving mutant looks correct: check the `Implementation:` line first. If the code itself is
+  `VIOLATED`, a mutant can differ from the wrong original by being right; fix the code and audit
+  again.
+
+> **In short:** exit code 2 means Custodes could not run the check, exit code 1 means it ran and
+> failed, and the report's last lines always say why.
+
+Details: [Reference 9](REFERENCE.md#9-troubleshooting-and-faq).
+
+## 11. Glossary
+
+| Term | Meaning |
 |---|---|
-| [`README.md`](../README.md) | Short overview, quickstart and reference. Its [Development](../README.md#development) section has the commands for working on Custodes itself (tests, type checks, lint). |
-| [`docs/USAGE.md`](USAGE.md) | Runtime checks, the Python API, scoring benchmark candidates, custom suites. |
-| [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | The engineering contract: layers, module APIs and the exact semantics of every query. |
-| [`docs/adr/`](adr/) | Decision records, including every deliberate deviation from `SPECS.md` (for example ADR 0009 for the CI gate, ADR 0012 for the reward, ADR 0013 for exit codes, ADR 0014 for the sampler, ADR 0015 for the MCP server, ADR 0018 for the name and the distribution). |
-| [`SPECS.md`](../SPECS.md) | The product specification. |
-| [`CHANGELOG.md`](../CHANGELOG.md) | User-visible changes per version. |
-| [`src/custodes/bench/datasets/README.md`](../src/custodes/bench/datasets/README.md) | The benchmark suite format and the rules of the self-test. |
-| [`examples/`](../examples/) | The shipped examples of [4.3](#43-the-shipped-examples). |
-| [`action.yml`](../action.yml) | The reusable GitHub Action of [5.2](#52-a-ci-gate-in-github-actions-with-sarif-code-scanning). |
-| [`plugins/custodes/`](../plugins/custodes/) | The Claude Code plugin of [5.3](#53-an-ai-coding-agent-loop-in-claude-code-mcp): the MCP server configuration and the `audit-specs` skill. |
-| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | How to set up, test and submit a change, and how a release is made. |
-| [`SECURITY.md`](../SECURITY.md) | How to report a vulnerability, and what the sandbox does and does not protect against. |
-| [`CITATION.cff`](../CITATION.cff) | How to cite Custodes. |
-| [`LICENSE`](../LICENSE) | The MIT + NO CLAUDE License 1.0 (MITNC-1.0), a source-available license; the README's [License](../README.md#license) section summarises it. |
+| **Audit** | `custodes audit`: every check of [section 4](#4-what-custodes-catches) on every function that has a contract. |
+| **Clause** | One rule of a contract: one `@requires` or `@ensures` string. |
+| **Contract**, **spec** | The rules a function must follow: its preconditions and postconditions. |
+| **Counterexample** | A valid input on which the code breaks its contract. |
+| **CRITICAL**, **WARNING**, **INFO** | How serious a finding is. A CRITICAL finding fails the CI gate. A WARNING is a problem to look at. Most do not fail the gate; those that do are a weak contract (`WEAK_SPEC`), code that could not be checked (`IMPL_UNVERIFIED`), and an undecided check the verdict depends on (`SOLVER_UNKNOWN`), as [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) lists. An INFO note says how a result was obtained. |
+| **Cross-check** | Running the code on up to 50 sampled inputs to confirm a proof. `cross-checked: no` and the INFO note `PROOF_UNCHECKED` mean that the code could not be run, so the proof was not confirmed ([4.1](#41-a-precondition-that-no-input-can-meet)). |
+| **Domain bounds** | `@spec_meta(domain_bounds={"n": (0, 100)})`: a range for an `int` parameter that limits every check, not only the postconditions. |
+| **Dynamic**, **sampled** | Checked by running the code on sampled valid inputs (200 by default). Evidence, not a proof. |
+| **Engine** | One of Custodes' four kinds of check, named in reports: Engine 1 checks the contract alone, Engine 2 judges the mutants, Engine 3 compares two contracts (`custodes diff`), Engine 4 checks the code against its contract ([section 8](#8-reading-a-report)). |
+| **Equivalent mutant** | A mutant that Custodes proved behaves exactly like the original on every valid input. It is not counted in the kill score, because no contract could reject it. |
+| **Finding** | One problem or note about one function, with a kind such as `WEAK_SPEC` and a severity. |
+| **Gate**, **verdict** | The overall result of an audit, `PASSED` or `FAILED`, and the exit code that CI reads: 0 passed, 1 failed, 2 an error stopped the run (bad options, nothing could be loaded). |
+| **Gold spec** | A reference contract written and checked by a person, against which a model's spec is scored ([7.5](#75-train-and-evaluate-models-that-write-specs)). |
+| **Hook** | In Claude Code, a command that Claude Code runs by itself at a fixed point, for example after every file edit ([6.5](#65-make-the-audit-automatic-with-a-hook)). |
+| **Kill score (MKS)** | The share of mutants that change behaviour and that the contract rejects. The default minimum is 0.85. |
+| **MCP** | Model Context Protocol, a standard way for AI coding tools to call outside tools. `custodes mcp` serves Custodes' checks this way ([6.3](#63-the-agents-loop-audit-fix-repeat)). |
+| **Mutant** | A copy of your function with one deliberate bug, such as `return 0` or `<` changed to `<=`. *Killed*: the contract rejects it. *Survived*: the contract accepts it although it behaves differently. |
+| **Nondeterministic** | `@spec_meta(nondeterministic=True)`: several results are correct for one input, so Custodes does not ask for exactly one. |
+| **Plugin** | In Claude Code, a package that adds features. The Custodes plugin adds a skill and the MCP tools ([6.2](#62-set-up-claude-code)). |
+| **Postcondition** | `@ensures(...)`: what the function promises about its result. |
+| **Precondition** | `@requires(...)`: what a caller must make true before calling. |
+| **Proved**, **symbolic** | Shown for every valid input with Z3, not only for tested ones. |
+| **Reference** (in a witness) | Your real code, as opposed to a mutant: `reference=1, mutant=0` means your code returned 1 and the mutant 0. |
+| **`result`** | The name a postcondition uses for the function's return value. |
+| **RLVR** | Reinforcement learning with verifiable rewards: training a model with a reward that a program computes. Custodes can compute a reward for specs a model writes. |
+| **Sandbox** | The separate process, with time and memory limits, in which Custodes runs your code. It is not a security boundary ([section 9](#9-can-you-trust-a-green-result)). |
+| **SARIF** | A standard JSON format for the results of code-analysis tools. GitHub code scanning reads it and marks the results on the pull request. |
+| **SAT**, **UNSAT** | Z3's answers in a report: it found an example (SAT), or proved that none exists (UNSAT). Which one is good depends on the check ([section 8](#8-reading-a-report)). |
+| **Skill** | In Claude Code, instructions that Claude loads when a task needs them. The Custodes plugin's skill, `/custodes:audit-specs`, tells Claude how to audit contracts ([6.2](#62-set-up-claude-code)). |
+| **SMT-LIB2** | The standard text format of SMT solvers such as Z3. Custodes reads contracts written in it. |
+| **Survivor**, **surviving mutant** | A mutant that the contract accepts although it behaves differently from your code: a bug the contract would let through ([4.4](#44-a-contract-too-weak-to-catch-bugs)). |
+| **Tautology** | A postcondition, or a set of them, that is true whatever the function returns, so it checks nothing ([4.2](#42-a-postcondition-that-is-always-true)). |
+| **`UNKNOWN`** | Custodes could not decide a question, for example because Z3 ran out of time. It never counts as a pass. |
+| **Vacuous** | Empty: a precondition that no input meets, so the contract allows nothing and every implementation "passes". |
+| **Valid input** | An input that meets every precondition (and the domain bounds). |
+| **`VERIFIED_PROVEN`**, **`VERIFIED_BOUNDED`**, **`VIOLATED`** | The result of the implementation check. *Proven*: the code keeps its contract on every valid input. *Bounded*: it kept the contract on every sampled input. *Violated*: there is a counterexample. |
+| **Witness** | The concrete input, and often the output, that shows a finding, so you can check it yourself. |
+| **Z3** | The solver Custodes uses to prove statements or find inputs that break them. |
+
+## 12. Where to go next
+
+- **[The reference](REFERENCE.md)** has every option, status, finding kind and rule, the full
+  limits, and the detailed version of each use case in this manual.
+- **[`docs/examples/`](examples/)** has every file shown in this manual.
+- **[The README](../README.md)** is the short overview.
+- **[`docs/USAGE.md`](USAGE.md)** covers runtime checks, the Python API and custom benchmark
+  suites.
+- **Found a wrong verdict?** That is the most serious kind of bug, for example a vacuous contract
+  that passes. Please [open an issue](https://github.com/saliAlavi/custodes/issues) with the
+  smallest file that shows it. Report security problems privately, as
+  [SECURITY.md](../SECURITY.md) describes.
+- **Want to help?** [CONTRIBUTING.md](../CONTRIBUTING.md) explains how to set up, test and submit
+  a change.

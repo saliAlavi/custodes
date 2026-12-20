@@ -73,6 +73,24 @@ def test_shell_syntax_and_other_programs_are_refused(tmp_path: Path) -> None:
         assert "not supported" in failure or "only `custodes` and `python`" in failure
 
 
+def test_a_command_can_read_a_file_on_its_standard_input_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "event.json").write_text('{"tool": "Edit"}\n', encoding="utf-8")
+    upper = "python -c 'import sys; print(sys.stdin.read().upper(), end=\"\")'"
+    shown = f'```console\n$ {upper} < event.json\n{{"TOOL": "EDIT"}}\n```\n'
+    outcome = check([_document(tmp_path, f"<!-- cwd: {tmp_path} -->\n{shown}")])
+    assert outcome.failures == []
+    assert outcome.commands == 1
+    for refused in (f"{upper} < event.json extra", f"{upper} < a.json < b.json", f"{upper} <"):
+        block = f"<!-- cwd: {tmp_path} -->\n```console\n$ {refused}\nx\n```\n"
+        (failure,) = check([_document(tmp_path, block)]).failures
+        assert "not supported" in failure
+    missing = f"<!-- cwd: {tmp_path} -->\n```console\n$ {upper} < absent.json\nx\n```\n"
+    (failure,) = check([_document(tmp_path, missing)]).failures
+    assert "absent.json" in failure
+
+
 def test_a_file_block_must_be_the_file(tmp_path: Path) -> None:
     content = (REPO_ROOT / "examples" / "withdraw.py").read_text(encoding="utf-8")
     shown = f"<!-- file: examples/withdraw.py -->\n```python\n{content}```\n"

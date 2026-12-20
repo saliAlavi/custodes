@@ -51,8 +51,12 @@ of 1.0."
 
 The server works with any MCP client. Install Custodes (`pip install custodes`) and register the
 stdio command `custodes mcp`, for example
-`claude mcp add --transport stdio custodes -- custodes mcp`. The
-[user manual](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md) has the details.
+`claude mcp add --transport stdio custodes -- custodes mcp`.
+[Chapter 6 of the manual](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md#6-custodes-with-ai-coding-agents)
+shows the whole workflow with an agent (project instructions, a hook that audits every edit,
+reviewing an agent's changes), and
+[Reference 4.3](https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp)
+has every setup option.
 
 License: [MIT + NO CLAUDE License 1.0](https://github.com/saliAlavi/custodes/blob/main/LICENSE)
 (MITNC-1.0, SPDX identifier `LicenseRef-MITNC-1.0`), a source-available license.

@@ -28,9 +28,11 @@ pip install custodes
 custodes audit my_module.py
 ```
 
-This README is the short overview and reference. The [user manual](docs/MANUAL.md) is the
-complete guide: why Custodes exists, a tutorial, worked use cases, how to write strong
-contracts, how to read every finding, and where the results stop being reliable.
+This README is the short overview and reference. The [manual](docs/MANUAL.md) is the place to
+start. It explains why Custodes exists, walks through each feature with a small example you can
+run, and has a chapter on using Custodes with AI coding agents such as Claude Code
+([chapter 6](docs/MANUAL.md#6-custodes-with-ai-coding-agents)). The [reference](docs/REFERENCE.md) has every option, status, finding kind, rule and
+limit in full.
 
 ## Contents
 
@@ -928,6 +930,11 @@ A useful loop is to ask the agent to write a function with contracts and then ca
 `audit_python_spec` (with `min_mks=1.0` for the strictest gate). It repeats until `passed` is
 true and `next_steps` is empty.
 
+[Chapter 6 of the manual](docs/MANUAL.md#6-custodes-with-ai-coding-agents) shows the whole
+workflow with an agent: project instructions for `CLAUDE.md`, a Claude Code hook that audits
+every file Claude edits, and how to catch an agent that changes the contract instead of fixing
+the code.
+
 ## RLVR reward
 
 `custodes.bench.reward.compute_rlvr_reward` scores a candidate spec against a gold spec and a
@@ -1140,6 +1147,9 @@ Project rules are in [`CLAUDE.md`](CLAUDE.md). The documents:
 
 | Document | Contents |
 |---|---|
+| [`docs/MANUAL.md`](docs/MANUAL.md) | The guide; start there. Why Custodes exists, a quick start, each problem it catches with a runnable example, use with AI coding agents such as Claude Code, CI, runtime checks, the Python API, SMT-LIB2, RLVR, reading a report, limits and common problems. |
+| [`docs/REFERENCE.md`](docs/REFERENCE.md) | Every option, status, finding kind, rule and limit, and the detailed version of each use case. |
+| [`docs/examples/`](docs/examples/) | Every file the manual shows. |
 | [`SPECS.md`](SPECS.md) | The product specification. |
 | [`docs/USAGE.md`](docs/USAGE.md) | Runtime checks, the Python API and `AuditConfig`, scoring benchmark candidates, custom suites. |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | The engineering contract: layers, module APIs, exact semantics. |

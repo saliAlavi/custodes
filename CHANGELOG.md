@@ -195,6 +195,18 @@ like, and the base exception is `custodes.errors.CustodesError`.
   (`custodes.__version__`). The repository also has a citation file (`CITATION.cff`), a security
   policy, contribution guidelines, a code of conduct, CI on Python 3.11 to 3.15, and a release
   workflow that publishes to PyPI with trusted publishing.
+- **Documentation:** a user manual (`docs/MANUAL.md`) that starts each feature from a situation
+  and a small example, and a complete reference (`docs/REFERENCE.md`) with every option, status
+  and rule (ADR 0021).
+  - Chapter 6 of the manual covers AI coding agents such as Claude Code: why an agent's
+    contracts need checking, the setup (package, project instructions, plugin), the agent's
+    audit loop, what to ask the agent and how to check its work (contract first, or the agent
+    writes both), a hook that audits every file Claude edits
+    (`docs/examples/agent/hook/`), other agents, and how to catch an agent that changes the
+    contract instead of fixing the code (`custodes diff` against the approved contract).
+  - Every file the manual shows is under `docs/examples/`. `tests/test_manual.py` runs each
+    command of the manual and compares its output with the page, and checks every link of the
+    user documents.
 - **Requirements:**
   - Python 3.11 or newer.
   - Core dependencies: `z3-solver`, `pydantic`, `typer`, `rich` and `mcp>=1.26.0`.

@@ -64,7 +64,9 @@ Exit 1 does not mean "there are findings": `REDUNDANT_CLAUSE`, `UNDERSPECIFIED_O
    ```
 
 2. Call `audit_python_spec` with the whole module as `source_code`. Use `min_mks=1.0` when you own
-   the contract. The default 0.85 is the CI threshold.
+   the contract. The default 0.85 is the CI threshold. For a file of the user's project that
+   imports the project's other modules, run `custodes audit --min-mks 1.0 <file>` instead: the
+   MCP tools run the module in a scratch directory, where those imports fail.
 3. Fix things in the order of `next_steps`:
    - load errors and CRITICAL findings first: a vacuous, unsatisfiable or tautological contract
      checks nothing;
@@ -128,5 +130,7 @@ Exit 1 does not mean "there are findings": `REDUNDANT_CLAUSE`, `UNDERSPECIFIED_O
 ## More
 
 - [findings.md](findings.md): every finding kind, what it means and what to do about it.
-- The user manual, covering the tutorial, use cases, how to write strong contracts and the limits:
+- The user manual, with an example of each feature:
   <https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md>
+- The reference, with every option, finding kind, rule and limit:
+  <https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md>

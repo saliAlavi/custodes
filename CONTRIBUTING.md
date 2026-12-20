@@ -76,7 +76,10 @@ And the code standards:
 
 Update the documentation in the same pull request as the code:
 
-- the [README](README.md) and the [user manual](docs/MANUAL.md) for anything a user sees;
+- the [README](README.md), the [manual](docs/MANUAL.md) and the [reference](docs/REFERENCE.md)
+  for anything a user sees. Every command the manual shows is run by `tests/test_manual.py`, so
+  its outputs must be pasted from a real run (`uv run python tests/manual_examples.py
+  docs/MANUAL.md` checks them; the docstring of `tests/manual_examples.py` gives the rules);
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), the engineering contract, for module APIs and
   semantics;
 - [CHANGELOG.md](CHANGELOG.md), under the next version, for user-visible changes;

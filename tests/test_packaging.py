@@ -160,6 +160,7 @@ def test_the_plugin_and_its_mcp_server_pin_the_package_version() -> None:
 VERSIONED_DOCUMENTS = (
     "README.md",
     "docs/MANUAL.md",
+    "docs/REFERENCE.md",
     "docs/USAGE.md",
     "docs/ARCHITECTURE.md",
     "plugins/custodes/README.md",

@@ -1207,6 +1207,14 @@ and you want the findings as inline annotations on the pull request.
 **Why Custodes helps.** `custodes audit` has a well-defined gate and stable exit codes (0, 1,
 2), works offline, and writes SARIF 2.1.0, the format GitHub code scanning reads.
 
+**Dependencies.** The action installs Custodes in an environment of its own (`uv tool install`),
+and the sandbox runs your modules with that environment's Python. The audited code can import
+the standard library, `custodes` and your repository's own files, but not your project's other
+dependencies: a module that imports one fails to load, which makes loop code `IMPL_UNVERIFIED`
+and leaves loop-free proofs unchecked (`PROOF_UNCHECKED`). If your modules import other
+packages, install your project and Custodes in one environment in a step of your own and run
+`custodes audit`, as the [example workflow](../.github/workflows/custodes-example.yml) does.
+
 **Steps.** The Custodes repository is also a GitHub Action
 ([`action.yml`](../action.yml)). Add a workflow such as `.github/workflows/custodes.yml` to your
 repository:
@@ -1427,6 +1435,11 @@ In other CI systems, use `custodes audit <paths> --format json --output custodes
 exit code; the JSON has `passed` and `failure_reasons` at the top level.
 
 ### 4.3 An AI coding agent loop in Claude Code (MCP)
+
+For the whole workflow with an agent, including project instructions for `CLAUDE.md`, a Claude
+Code hook that audits every edited file, and how to catch an agent that changes a contract
+instead of fixing the code, see
+[chapter 6 of the manual](MANUAL.md#6-custodes-with-ai-coding-agents).
 
 **Situation.** An agent writes functions with contracts. You want it to check its own contracts
 while it works, and to stop only when they are strong.
@@ -4006,7 +4019,7 @@ No. The sandbox is not a security boundary ([section 8](#8-limits-when-not-to-tr
 | Document | Contents |
 |---|---|
 | [`README.md`](../README.md) | Short overview, quickstart and reference. Its [Development](../README.md#development) section has the commands for working on Custodes itself (tests, type checks, lint). |
-| [`docs/MANUAL.md`](MANUAL.md) | The manual: what Custodes is for, and each feature with small examples. Start there. |
+| [`docs/MANUAL.md`](MANUAL.md) | The guide; start there. Why Custodes exists, a quick start, one section per problem it catches, comparing specs, Custodes with AI coding agents such as Claude Code ([chapter 6](MANUAL.md#6-custodes-with-ai-coding-agents): the plugin, `CLAUDE.md` rules, an audit hook, reviewing an agent's pull request, catching contract changes), CI, runtime checks, the Python API, SMT-LIB2, RLVR, reading a report, limits and common problems. Its files are in [`docs/examples/`](examples/). |
 | [`docs/USAGE.md`](USAGE.md) | Runtime checks, the Python API, scoring benchmark candidates, custom suites. |
 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | The engineering contract: layers, module APIs and the exact semantics of every query. |
 | [`docs/adr/`](adr/) | Decision records, including every deliberate deviation from `SPECS.md` (for example ADR 0009 for the CI gate, ADR 0012 for the reward, ADR 0013 for exit codes, ADR 0014 for the sampler, ADR 0015 for the MCP server, ADR 0018 for the name and the distribution). |

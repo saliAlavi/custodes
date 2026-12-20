@@ -23,8 +23,9 @@ continues it on the next line), and the lines up to the next command are its exp
 excerpt, a line that is only ``...`` stands for any number of lines, none included.
 
 A command may start with ``NAME=value`` assignments and must then be ``custodes`` or
-``python``, which run from this environment.  No shell is involved, so pipes and redirections
-are refused.  Commands run with stdout and stderr merged, ``COLUMNS=80``, no colour, and a
+``python``, which run from this environment.  It may end with ``< FILE``, which gives it
+``FILE`` (relative to the block's directory) as its standard input; otherwise its standard
+input is empty.  No shell is involved, so pipes and every other redirection are refused.  Commands run with stdout and stderr merged, ``COLUMNS=80``, no colour, and a
 temporary ``HOME`` without LLM credentials, so no example can reach a paid API.
 
 Before output is compared, both sides are normalised.  Trailing spaces are removed, runs of
@@ -193,8 +194,21 @@ def _environment(home: Path) -> dict[str, str]:
     return environment
 
 
-def _argv(command: str) -> tuple[list[str], dict[str, str]]:
+@dataclass(frozen=True)
+class Command:
+    """One ``$`` command of a console block, ready to run without a shell."""
+
+    argv: list[str]
+    assignments: dict[str, str]
+    stdin: str | None
+
+
+def _command(command: str) -> Command:
     words = shlex.split(command)
+    stdin: str | None = None
+    if len(words) >= 3 and words[-2] == "<" and words[-1] not in _SHELL_SYNTAX:
+        stdin = words[-1]
+        words = words[:-2]
     refused = [word for word in words if word in _SHELL_SYNTAX]
     if refused:
         raise ValueError(f"shell syntax is not supported: {refused[0]!r}")
@@ -206,9 +220,11 @@ def _argv(command: str) -> tuple[list[str], dict[str, str]]:
         raise ValueError("no command")
     program, *arguments = words
     if program == "custodes":
-        return [str(Path(sys.executable).parent / "custodes"), *arguments], assignments
+        return Command(
+            [str(Path(sys.executable).parent / "custodes"), *arguments], assignments, stdin
+        )
     if program == "python":
-        return [sys.executable, *arguments], assignments
+        return Command([sys.executable, *arguments], assignments, stdin)
     raise ValueError(f"only `custodes` and `python` commands run, not {program!r}")
 
 
@@ -255,15 +271,23 @@ def _check_console(fence: Fence, name: str, home: Path, outcome: Outcome) -> Non
                 )
             continue
         try:
-            argv, assignments = _argv(command)
+            parsed = _command(command)
         except ValueError as error:
             outcome.failures.append(f"{name}:{line}: `{command}`: {error}")
             return
+        stdin = ""
+        if parsed.stdin is not None:
+            source = cwd / parsed.stdin
+            if not source.is_file():
+                outcome.failures.append(f"{name}:{line}: `{command}`: no file {source}")
+                return
+            stdin = source.read_text(encoding="utf-8")
         try:
             completed = subprocess.run(
-                argv,
+                parsed.argv,
                 cwd=cwd,
-                env={**environment, **assignments},
+                env={**environment, **parsed.assignments},
+                input=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

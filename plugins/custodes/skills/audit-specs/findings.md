@@ -1,7 +1,7 @@
 # Custodes findings, verdicts and the CI gate
 
-Reference for the `audit-specs` skill. It is copied from sections 3.4, 3.6, 3.7 and 7.4 of the
-[Custodes user manual](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md).
+Reference for the `audit-specs` skill. It is copied from sections 2.4, 2.6, 2.7 and 6.4 of the
+[Custodes reference](https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md).
 
 ## Contents
 
