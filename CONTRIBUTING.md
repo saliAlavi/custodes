@@ -90,6 +90,11 @@ Update the documentation in the same pull request as the code:
 Keep a pull request to one change. Use commit messages of the form `type(scope): summary`, with
 the reason in the body. The pull request template lists what review checks.
 
+Contributions are accepted under the project's license. By opening a pull request you agree that
+your contribution is licensed under [`LICENSE`](LICENSE) (MITNC-1.0), and you confirm that you
+have the right to license it so. Do not submit code copied from elsewhere unless its license
+allows that; say where it came from in the pull request.
+
 ## Releasing (maintainers)
 
 The version is declared once, as `__version__` in `src/custodes/__init__.py`. The build reads it

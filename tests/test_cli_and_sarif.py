@@ -1180,7 +1180,7 @@ def _yaml_block_after(document: str, lead: str) -> str:
 
 
 def test_the_documented_copies_of_the_example_workflow_match_it() -> None:
-    """The manual lists the workflow without its comments; the README quotes its core steps.
+    """The reference lists the workflow without its comments; the README quotes its core steps.
 
     A Dependabot update of an action changes only the workflow files, so this test
     fails until both documents are updated in the same pull request.
@@ -1188,7 +1188,7 @@ def test_the_documented_copies_of_the_example_workflow_match_it() -> None:
     workflow = _without_comment_lines(WORKFLOW.read_text(encoding="utf-8"))
     assert (
         _yaml_block_after(
-            "docs/MANUAL.md",
+            "docs/REFERENCE.md",
             "same steps out without the action, so you can adapt them to other setups. Without its comments,\nit is:",
         )
         == workflow

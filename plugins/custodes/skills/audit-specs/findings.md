@@ -81,7 +81,7 @@ The **CI gate** is the pass/fail verdict of `custodes audit`. The report lists e
 fails (`failure_reasons`); it passes (`passed: true`) when there is none. The gate fails on:
 
 1. any CRITICAL finding, including a file or function that could not be loaded and a contract
-   that Custodes does not audit (for example on a method, see [6.2](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md#62-what-custodes-reads));
+   that Custodes does not audit (for example on a method, see [6.2](https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md#52-what-custodes-reads));
 2. a hard-gate Engine 1 check (vacuous precondition, unsatisfiable spec, tautological
    postcondition) that Z3 could not decide;
 3. an implementation that is not verified (`VIOLATED` or `UNKNOWN`; `NOT_APPLICABLE` is exempt);

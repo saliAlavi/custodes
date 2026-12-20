@@ -187,10 +187,14 @@ like, and the base exception is `custodes.errors.CustodesError`.
   the reason in the report.
 - **Type information:** the package ships a `py.typed` marker (PEP 561), so type checkers use
   Custodes' annotations when you call its Python API.
-- **Packaging:** the package is published on PyPI as `custodes` under the Apache License 2.0,
-  with the version declared once (`custodes.__version__`). The repository also has a citation
-  file (`CITATION.cff`), a security policy, contribution guidelines, a code of conduct, CI on
-  Python 3.11 to 3.15, and a release workflow that publishes to PyPI with trusted publishing.
+- **Packaging:** the package is published on PyPI as `custodes` under the MIT + NO CLAUDE
+  License 1.0 (`LicenseRef-MITNC-1.0`, ADR 0020), a source-available license. It gives MIT-style
+  terms to everyone except the Excluded Parties of its section 2 (Anthropic, PBC and the parties
+  tied to it), and everyone else takes on the obligations of its sections 1 and 2 (the README's
+  License section summarises them). It is not OSI-approved. The version is declared once
+  (`custodes.__version__`). The repository also has a citation file (`CITATION.cff`), a security
+  policy, contribution guidelines, a code of conduct, CI on Python 3.11 to 3.15, and a release
+  workflow that publishes to PyPI with trusted publishing.
 - **Requirements:**
   - Python 3.11 or newer.
   - Core dependencies: `z3-solver`, `pydantic`, `typer`, `rich` and `mcp>=1.26.0`.

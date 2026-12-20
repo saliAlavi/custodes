@@ -1326,7 +1326,7 @@ path to the engines.
 
 | Path | Responsibility (one sentence) |
 |---|---|
-| `pyproject.toml` | Package metadata for PyPI (`custodes`, Apache-2.0); the version is read from `custodes.__version__`, and the README's relative links are made absolute for PyPI at build time. |
+| `pyproject.toml` | Package metadata for PyPI (`custodes`, `LicenseRef-MITNC-1.0`, ADR 0020); the version is read from `custodes.__version__`, and the README's relative links are made absolute for PyPI at build time. |
 | `action.yml` | The reusable composite GitHub Action: installs Custodes with `uv tool install`, runs `custodes audit --format sarif`, uploads the report, fails on the gate. |
 | `.github/workflows/ci.yml` | Lint, `mypy --strict`, the suite on Python 3.11 to 3.15 (coverage at least 85% on 3.11), a build and wheel smoke test, and a run of `action.yml`. |
 | `.github/workflows/release.yml` | On a `v*` tag: check the version metadata, build, publish to PyPI with trusted publishing, create the GitHub release. |

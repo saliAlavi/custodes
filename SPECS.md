@@ -4,6 +4,11 @@
 > **Custodes** before its first release. This specification is kept as written: read `specaudit`
 > as `custodes` (the distribution, the import package and the command), and SpecAudit as
 > Custodes.
+>
+> **License note (ADR 0020, 2026-12-20).** §1 calls the product open-source. It is released under
+> the MIT + NO CLAUDE License 1.0 (`LicenseRef-MITNC-1.0`), a source-available license that
+> excludes Anthropic, PBC and the parties tied to it (the README's License section lists them).
+> It is not OSI-approved.
 
 ## 1. Mission & Core Problem
 

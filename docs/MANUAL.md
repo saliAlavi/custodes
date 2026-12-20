@@ -4089,4 +4089,4 @@ No. The sandbox is not a security boundary ([section 9](#9-limits-when-not-to-tr
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | How to set up, test and submit a change, and how a release is made. |
 | [`SECURITY.md`](../SECURITY.md) | How to report a vulnerability, and what the sandbox does and does not protect against. |
 | [`CITATION.cff`](../CITATION.cff) | How to cite Custodes. |
-| [`LICENSE`](../LICENSE) | The Apache License 2.0. |
+| [`LICENSE`](../LICENSE) | The MIT + NO CLAUDE License 1.0 (MITNC-1.0), a source-available license; the README's [License](../README.md#license) section summarises it. |

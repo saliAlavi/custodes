@@ -49,6 +49,7 @@
 | F-039 | Claude Code plugin and marketplace (MCP server via uvx, `audit-specs` skill) | done | .claude-plugin/marketplace.json, plugins/custodes/** | tests/test_packaging.py | 2026-12-20 |
 | F-040 | Same behaviour on Python 3.11 to 3.15 (huge-int display in violation messages, suite record nesting limit) | done | contracts.py, bench/runner.py | tests/test_{contracts,bench_and_reward,z3_encoder}.py | 2026-12-20 |
 | F-041 | SMT-LIB parsing stays out of Z3's main context (loaded `.smt2` files no longer change later samples and witnesses) | done | adapters/smtlib_adapter.py | tests/test_{smtlib_adapter,sampling}.py | 2026-12-20 |
+| F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | done | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -971,3 +972,50 @@
   - The tree of the full-suite runs predates the last wording edits in docstrings and documents.
     Those files were checked afterwards with ruff, mypy, `tests/test_packaging.py`,
     `tests/test_search.py` and the docs-copy tests.
+
+### F-042 License: MITNC-1.0  (status: done)
+- What: Custodes is licensed under the MIT + NO CLAUDE License 1.0 (`LicenseRef-MITNC-1.0`)
+  instead of Apache-2.0, by the author's decision of 2026-12-20. It gives MIT-style terms to
+  everyone except the Excluded Parties of its section 2 (Anthropic, PBC and the parties tied to
+  it), with the obligations of its sections 1 and 2 on everyone else. It is source-available and
+  not OSI-approved. This amends the license part of F-038.
+- Where:
+  - `LICENSE`: the published text, with the author as copyright holder.
+  - `pyproject.toml`: `license = "LicenseRef-MITNC-1.0"`.
+  - `CITATION.cff`: `license-url` replaces `license`.
+  - `plugins/custodes/.claude-plugin/plugin.json`.
+  - README: the badge, the BibTeX entry and the License section, which also names the
+    third-party files that keep their own terms (`CODE_OF_CONDUCT.md`, the vendored SARIF schema).
+  - The manual's file table, the plugin README, ARCHITECTURE and the CHANGELOG.
+  - CONTRIBUTING: contributions are accepted under the project's license.
+  - A license note at the top of SPECS.md.
+- Tests: `tests/test_packaging.py`.
+  - `LICENSE` matches the published text byte for byte once the copyright line is restored
+    (SHA-256).
+  - The installed metadata gives the expression and the license file, and no license classifier.
+  - `CITATION.cff` has `license-url` and no `license`.
+  - The plugin manifest agrees with `pyproject.toml`.
+  - The README states the license and names the third-party files.
+  - The new and changed tests failed before the change (5 of 14). After it,
+    `tests/test_packaging.py`, `tests/test_cli_and_sarif.py` and `tests/test_github_action.py`
+    passed (112).
+- Checks:
+  - ruff and `mypy src/custodes` are clean.
+  - `uv build` and `twine check --strict` passed. The wheel has
+    `License-Expression: LicenseRef-MITNC-1.0` and `dist-info/licenses/LICENSE`, and the sdist
+    has `LICENSE`.
+  - The PyPI description has no relative links left.
+  - cffconvert validated `CITATION.cff`. It rejects `license: LicenseRef-MITNC-1.0`, which is
+    why the file uses `license-url`.
+  - `claude plugin validate --strict` passed for the plugin and the marketplace.
+- Decisions: ADR 0020.
+- Known limits / follow-up:
+  - The full suite was not re-run: no file under `src/` changed.
+  - The repository's summaries paraphrase the license. Where they differ, `LICENSE` governs.
+    Nothing here is legal advice.
+  - Open, for the author to decide:
+    - the `[llm]` extra's default provider is Anthropic;
+    - the plugin is for Claude Code.
+    Section 2(c) bears on both: it forbids knowingly providing the Work to an Excluded Party, and
+    leaves independent users free to use tools of their choice for their own non-Anthropic
+    purposes. Neither was changed (ADR 0020 §6).

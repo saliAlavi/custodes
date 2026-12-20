@@ -54,4 +54,5 @@ stdio command `custodes mcp`, for example
 `claude mcp add --transport stdio custodes -- custodes mcp`. The
 [user manual](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md) has the details.
 
-License: Apache-2.0.
+License: [MIT + NO CLAUDE License 1.0](https://github.com/saliAlavi/custodes/blob/main/LICENSE)
+(MITNC-1.0, SPDX identifier `LicenseRef-MITNC-1.0`), a source-available license.
