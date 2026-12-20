@@ -51,6 +51,7 @@ from custodes.runtime.worker import (
     encode_value,
 )
 from custodes.runtime.worker import NOT_RUN_PREFIX as WORKER_NOT_RUN_PREFIX
+from interpreter_footprint import interpreter_fits_in
 
 CONFIG = AuditConfig(exec_timeout_s=0.5, exec_total_timeout_s=60.0)
 """Short per-call limit so timeout tests are quick; generous wall clock."""
@@ -1233,25 +1234,8 @@ def test_inputs_beyond_the_nesting_limit_raise_execution_error() -> None:
         SubprocessExecutor(CONFIG).run([make_job("def f(xs): return 1", "f", [{"xs": nested}])])
 
 
-def _fresh_interpreter_address_space_mb() -> float | None:
-    script = (
-        "import os\n"
-        "try:\n"
-        "    pages = int(open('/proc/self/statm').read().split()[0])\n"
-        "except OSError:\n"
-        "    print('none')\n"
-        "else:\n"
-        "    print(pages * os.sysconf('SC_PAGE_SIZE') / 2**20)\n"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=True, timeout=60
-    ).stdout.strip()
-    return None if out == "none" else float(out)
-
-
 def test_memory_limit_below_the_workers_own_use_raises_execution_error() -> None:
-    in_use = _fresh_interpreter_address_space_mb()
-    if in_use is None or in_use <= 64:
+    if interpreter_fits_in(64):
         pytest.skip("this platform's interpreter fits in 64 MB of address space")
     config = AuditConfig(exec_memory_mb=64, exec_timeout_s=1.0)
     with pytest.raises(ExecutionError, match="exec_memory_mb=64 is below the address space"):

@@ -26,8 +26,8 @@ no limit.  Both must be finite: the sandbox worker's timers (``setitimer``, the
 7e9 s, and an infinite value cannot be rounded to the CPU limit at all."""
 
 MIN_EXEC_MEMORY_MB: Final = 64
-"""Smallest ``exec_memory_mb`` the configuration accepts (the worker itself needs far more on
-glibc systems, see :attr:`AuditConfig.exec_memory_mb`)."""
+"""Smallest ``exec_memory_mb`` the configuration accepts (under most locales the worker itself
+needs far more, see :attr:`AuditConfig.exec_memory_mb`)."""
 
 MAX_EXEC_MEMORY_MB: Final = 2**43 - 1
 """Largest ``exec_memory_mb`` (about 8 EiB, in effect no limit): the largest number of MiB
@@ -53,10 +53,13 @@ class AuditConfig(BaseModel):
         exec_memory_mb: Address-space limit (``RLIMIT_AS``) for the sandbox worker
             process, in MiB (:data:`MIN_EXEC_MEMORY_MB` to
             :data:`MAX_EXEC_MEMORY_MB`); this is mapped memory, not resident
-            memory.  The bare worker already maps about 250 MB on glibc systems
-            (the locale archive alone is about 210 MB), so values below that make
-            the executor raise ``ExecutionError`` at start, and values just above
-            it leave user code almost nothing.
+            memory.  How much the bare worker already maps depends on the locale:
+            under one that glibc loads from its locale archive (on RHEL 9, for
+            example, ``en_US.UTF-8`` and ``C.UTF-8``) it maps about 250 MB, the
+            archive alone about 210 MB; under ``LANG=C`` it runs in about 35 MB.
+            Values below the worker's own use make the executor raise
+            ``ExecutionError`` at start, and values just above it leave user code
+            almost nothing.
         default_int_bound: Magnitude bound used for integer *sampling* when a
             parameter has no ``domain_bounds`` (does not restrict SMT queries).
         quantifier_bound: When an unbounded Z3 query over quantified clauses is

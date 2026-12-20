@@ -7,7 +7,9 @@ tasks: the starter dataset is tested by ``tests/test_bench_and_reward.py``.
 Every reward comes from real engine runs: real Z3 queries and the real sandbox
 (:class:`~custodes.runtime.sandbox.SubprocessExecutor`).  Nothing is mocked.
 Undecided solver answers are produced honestly, either with a semiprime that
-Z3 cannot factor within the timeout or with a sandbox that cannot run anything.
+Z3 cannot factor within the timeout or with a sandbox that cannot run anything
+(its interpreter cannot be started, or, where the platform allows it, its memory
+limit is below what the worker needs).
 
 Z3's answers to quantified queries can depend on earlier queries in the same
 process (ADR 0010).  These specs are quantifier-free, and the determinism test
@@ -18,8 +20,10 @@ from __future__ import annotations
 
 import doctest
 import json
+import sys
 from collections.abc import Sequence
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -62,6 +66,7 @@ from custodes.ir.parser import build_spec, parse_signature
 from custodes.ir.schema import INT, SpecIR, SpecMeta, seq_of
 from custodes.runtime.base import ExecOutcome, ExecutionJob
 from custodes.runtime.sandbox import SubprocessExecutor
+from interpreter_footprint import interpreter_fits_in
 
 CONFIG = AuditConfig(dynamic_samples=30)
 """Default solver timeout (5 s); fewer dynamic samples keep the sandbox runs short."""
@@ -738,16 +743,33 @@ def test_an_undecided_postcondition_comparison_earns_no_credit() -> None:
     assert any("an undecided relation earns no credit" in n for n in reward.notes)
 
 
-def test_a_sandbox_that_cannot_run_anything_earns_no_dynamic_credit() -> None:
-    """With too little memory the worker cannot run the loop implementation: Engine 4
-    is undecided and every mutant is UNKNOWN, so neither term earns anything."""
-    config = CONFIG.model_copy(update={"exec_memory_mb": 64})
-    reward = score(TRIANGLE, TRIANGLE.gold_ir(), config=config)
+def assert_no_dynamic_credit(reward: RewardBreakdown) -> None:
+    """A sandbox that ran nothing: Engine 4 is undecided and every mutant is UNKNOWN, so
+    neither the consistency term nor the kill-score term earns anything."""
     assert reward.impl_consistency == 0.0
     assert reward.mks_component == 0.0
     assert reward.total_reward == 0.5
     assert any("could not decide whether the reference" in note for note in reward.notes)
     assert any("count as survivors" in note for note in reward.notes)
+
+
+def test_a_sandbox_whose_worker_cannot_start_earns_no_dynamic_credit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The worker's interpreter does not exist, so no job of the loop implementation or
+    of a mutant runs. This fails the same way on every platform."""
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "no-such-python"))
+    assert_no_dynamic_credit(score(TRIANGLE, TRIANGLE.gold_ir()))
+
+
+def test_a_sandbox_with_too_little_memory_earns_no_dynamic_credit() -> None:
+    """With a 64 MB limit the worker cannot run the loop implementation, where 64 MB is
+    less than a bare interpreter maps. Under ``LANG=C``, and on GitHub's Ubuntu runners, it
+    is not, and the test does not apply (see ``tests/interpreter_footprint.py``)."""
+    if interpreter_fits_in(64):
+        pytest.skip("this platform's interpreter fits in 64 MB of address space")
+    config = CONFIG.model_copy(update={"exec_memory_mb": 64})
+    assert_no_dynamic_credit(score(TRIANGLE, TRIANGLE.gold_ir(), config=config))
 
 
 # ---------------------------------------------------------------------------

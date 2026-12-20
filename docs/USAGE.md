@@ -93,7 +93,7 @@ The other entry points are `audit_source`, `diff_paths`, `verify_source`, `score
 | `min_mks` | 0.85 | Mutation kill score the gate requires. |
 | `exec_timeout_s` | 2.0 | Wall-clock limit of one sandboxed call, in seconds: finite, above 0, at most 31,536,000 (`config.MAX_EXEC_TIMEOUT_S`, one year). |
 | `exec_total_timeout_s` | 120.0 | Wall-clock limit of one sandbox worker, in seconds; same range. |
-| `exec_memory_mb` | 2048 | Address-space limit (`RLIMIT_AS`) of the worker, in MiB: 64 to 2⁴³−1 (`config.MIN_EXEC_MEMORY_MB`, `config.MAX_EXEC_MEMORY_MB`). The bare worker already maps about 250 MB. |
+| `exec_memory_mb` | 2048 | Address-space limit (`RLIMIT_AS`) of the worker, in MiB: 64 to 2⁴³−1 (`config.MIN_EXEC_MEMORY_MB`, `config.MAX_EXEC_MEMORY_MB`). The bare worker already maps about 250 MB under a locale such as `en_US.UTF-8` (glibc maps its locale archive), about 35 MB under `LANG=C`. |
 | `default_int_bound` | 1000 | Magnitude used to *sample* integers without `domain_bounds`; it does not restrict Z3 queries. |
 | `quantifier_bound` | 8 | Range limit of the bounded-quantifier retry (at most 64). |
 | `minimize_witnesses` | `True` | Ask Z3 for small witnesses. |

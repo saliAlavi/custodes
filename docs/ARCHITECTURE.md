@@ -855,7 +855,8 @@ Failures are charged precisely (ADR 0010):
   time limit (max_timeouts=M)`.
 
 Limits: `RLIMIT_AS = exec_memory_mb` (address space, not resident memory: the
-bare worker already maps ≈ 250 MB on glibc), `RLIMIT_CPU` = wall clock + 30 s,
+bare worker already maps ≈ 250 MB under a locale from glibc's locale archive, such as
+`en_US.UTF-8`, and ≈ 35 MB under `LANG=C`), `RLIMIT_CPU` = wall clock + 30 s,
 `RLIMIT_CORE = 0`.  Inside the worker, a limit too large for `setrlimit`
 (`OverflowError`) is skipped as no limit, and a watchdog allowance beyond the
 platform's timer range leaves the parent's wall clock as the bound.  On Linux the

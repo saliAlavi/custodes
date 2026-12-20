@@ -3577,7 +3577,7 @@ accepts all of them. The object is immutable and validated.
 | `min_mks` | 0.85 | `audit --min-mks` | The MKS the gate requires (0 to 1). |
 | `exec_timeout_s` | 2.0 | | Wall-clock limit of one sandboxed call, in seconds: a finite number above 0 and at most 31,536,000 (one year, `MAX_EXEC_TIMEOUT_S`). |
 | `exec_total_timeout_s` | 120.0 | | Wall-clock limit of one sandbox worker, in seconds; same range. |
-| `exec_memory_mb` | 2048 | | Address-space limit (`RLIMIT_AS`) of the worker, 64 to 8,796,093,022,207 (`MIN_EXEC_MEMORY_MB`, `MAX_EXEC_MEMORY_MB`); the bare worker already maps about 250 MB. |
+| `exec_memory_mb` | 2048 | | Address-space limit (`RLIMIT_AS`) of the worker, 64 to 8,796,093,022,207 (`MIN_EXEC_MEMORY_MB`, `MAX_EXEC_MEMORY_MB`); the bare worker already maps about 250 MB under a locale such as `en_US.UTF-8` (glibc maps its locale archive), about 35 MB under `LANG=C`. |
 | `default_int_bound` | 1000 | | Magnitude used to *sample* integers that have no domain bounds. It does not restrict Z3 queries. |
 | `quantifier_bound` | 8 | | Range limit of the bounded-quantifier retry (1 to 64). |
 | `minimize_witnesses` | `True` | | Ask Z3 for small witnesses. |

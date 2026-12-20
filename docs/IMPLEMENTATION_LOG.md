@@ -51,6 +51,7 @@
 | F-041 | SMT-LIB parsing stays out of Z3's main context (loaded `.smt2` files no longer change later samples and witnesses) | done | adapters/smtlib_adapter.py | tests/test_{smtlib_adapter,sampling}.py | 2026-12-20 |
 | F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | done | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
 | F-043 | User manual rewritten as a guide with runnable examples, including a chapter on AI coding agents; full reference split out | done | docs/MANUAL.md, docs/REFERENCE.md, docs/examples/, tests/manual_examples.py | tests/test_manual.py | 2026-12-20 |
+| F-044 | Test suite portable to the C locale (GitHub's runners): the reward test that relied on a 64 MB limit stopping the worker is split | done | tests/interpreter_footprint.py, tests/test_reward_unit.py, tests/test_sandbox.py | tests/test_reward_unit.py, tests/test_sandbox.py | 2026-12-20 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1066,3 +1067,37 @@
   - The README (about 1,200 lines) has not been given the same rewrite.
   - The manual's install steps assume the PyPI release (`pip install custodes`), which has not
     been published yet.
+
+### F-044 Test suite portable to the C locale (GitHub's runners)  (status: done)
+- What: GitHub CI had failed on every Python version since the first push (1 failed, 3054
+  passed, 1 skipped). `test_a_sandbox_that_cannot_run_anything_earns_no_dynamic_credit`
+  assumed that a 64 MB memory limit stops the sandbox worker everywhere. It does not: the
+  worker's address space depends on the locale. On RHEL 9 (glibc 2.34) the worker reports
+  243 MB before running user code under `en_US.UTF-8` or `C.UTF-8`, because glibc maps its
+  213 MB locale archive, but it runs in 33 MB under `LANG=C`. On GitHub's Ubuntu runners it fit
+  in 64 MB and ran the code. Reproduced locally with `LANG=C LC_ALL=C` (same assertion,
+  `1.0 == 0.0`). The product was right; the test's assumption was wrong.
+- Fix:
+  - The behaviour (a sandbox that runs nothing earns no dynamic credit) is now tested by
+    `test_a_sandbox_whose_worker_cannot_start_earns_no_dynamic_credit`. The worker's
+    interpreter is a missing file (`sys.executable` set with `monkeypatch`), which makes the
+    real sandbox fail to start the real worker in the same way on every platform. Nothing is
+    stubbed.
+  - The 64 MB case is kept unchanged as
+    `test_a_sandbox_with_too_little_memory_earns_no_dynamic_credit`. It skips where a bare
+    interpreter fits in 64 MB, as `tests/test_sandbox.py`'s memory test already did.
+  - The measurement moved to `tests/interpreter_footprint.py`, shared by both tests.
+- Docs: the `exec_memory_mb` and `MIN_EXEC_MEMORY_MB` docstrings, ARCHITECTURE, USAGE and the
+  reference said the bare worker maps about 250 MB "on glibc"; they now say that this depends
+  on the locale (about 250 MB under a locale from glibc's locale archive, about 35 MB under
+  `LANG=C`).
+- Tests: locally, the three affected tests pass under `en_US.UTF-8`; under `LANG=C`, the new
+  test passes and the two 64 MB tests skip. Full suite under `LANG=C` on Python 3.11 (with
+  coverage, 93.78%) to 3.15: 3055 passed and 2 skipped (the two 64 MB tests) on each. The two
+  changed files under `en_US.UTF-8` on 3.12: 178 passed, none skipped.
+- Also found: the repository's own `Custodes` workflow failed at the SARIF upload ("Resource not
+  accessible by integration"). The repository was private when it ran, and the workflow does
+  not grant `actions: read`, which the docs already say a private repository needs. The
+  repository is public now.
+- Known limits / follow-up: GitHub CI has not run on this change yet (the owner pushes), so
+  the fix and the SARIF upload are unverified on GitHub itself.
