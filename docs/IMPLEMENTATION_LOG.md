@@ -1149,3 +1149,23 @@
   beartype and typeguard are covered by equivalent loaders and decorators in the tests, not by
   the packages themselves. The static `SOLVER_UNKNOWN` branch has no test (no deterministic
   query that Z3 leaves undecided). Linux is the only platform tested (milestone 2).
+- Follow-up (2026-12-20), after the milestone 1 report:
+  - beartype and typeguard are now dev dependencies, and three tests in
+    tests/test_audit_tests_mutation.py run audit-tests under the real packages:
+    - `beartype.claw.beartype_package`;
+    - typeguard's `install_import_hook`;
+    - typeguard's `@typechecked`.
+    The equivalents stay. Breaking the same-class loader made the two import-hook tests fail.
+    Leaving the mutant's text out of `linecache` made the `@typechecked` test fail. With the
+    code as it is, all three pass. REFERENCE 7.3 names the packages.
+  - Slurm job 9202455 (`LANG=C`) passed on Python 3.11 to 3.15, these tests included: 3197
+    passed and 2 skipped on each version, coverage 92% on 3.11.
+  - The static `SOLVER_UNKNOWN` branch stays untested. The checks translate linear arithmetic
+    only, so every query is decidable, and Z3 can end `UNKNOWN` only at the time limit, which
+    is not deterministic. (Fermat's n = 3, which the spec engines' tests use, is nonlinear and
+    is not translated.)
+  - The other milestone 1 decisions stand:
+    - `except Exception: pass` with a failing `else` stays a HIGH `BROAD_EXCEPTION_SWALLOW`;
+    - the private cache uses `config._inicache`, and a pytest without it stops with a usage
+      error;
+    - the limits listed above stay.

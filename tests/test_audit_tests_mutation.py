@@ -1374,6 +1374,90 @@ def test_code_that_reads_its_own_source_sees_the_mutant(tmp_path: Path) -> None:
     assert function.killed >= 1
 
 
+# The real packages, for the two tests above.  A test that passes only with the package's
+# checks in place fails on a mutant served without them: a false kill.
+
+TEXT_IS_REJECTED = """\
+    import pytest
+    from {module} import {error}
+
+    from {target} import double
+
+
+    def test_text_is_rejected():
+        with pytest.raises({error}):
+            double("3")
+    """
+
+
+def assert_every_mutant_survived(report: AuditTestsReport) -> None:
+    (function,) = report.mutation.functions
+    assert function.tested, function.not_tested_reason
+    assert function.evaluated >= 1
+    assert (function.killed, function.unknown) == (0, 0), [m.reason for m in function.mutants]
+    assert function.survived == function.evaluated
+
+
+def test_a_mutant_runs_under_beartype_claw(tmp_path: Path) -> None:
+    # beartype.claw's path hook adds type checks to every module of the package it is given.
+    root = write_project(
+        tmp_path,
+        {
+            "src/shop/__init__.py": "",
+            "src/shop/pricing.py": CALC_PROJECT["src/calc.py"],
+            "tests/conftest.py": "from beartype.claw import beartype_package\n\n"
+            "beartype_package('shop')\n",
+            "tests/test_pricing.py": TEXT_IS_REJECTED.format(
+                module="beartype.roar",
+                error="BeartypeCallHintParamViolation",
+                target="shop.pricing",
+            ),
+        },
+    )
+    assert_every_mutant_survived(suite_report(root, max_mutants=5))
+
+
+def test_a_mutant_runs_under_typeguards_import_hook(tmp_path: Path) -> None:
+    # typeguard's meta path finder swaps in its own loader, which adds type checks.
+    root = write_project(
+        tmp_path,
+        {
+            "src/calc.py": CALC_PROJECT["src/calc.py"],
+            "tests/conftest.py": "from typeguard import install_import_hook\n\n"
+            "install_import_hook('calc')\n",
+            "tests/test_calc.py": TEXT_IS_REJECTED.format(
+                module="typeguard", error="TypeCheckError", target="calc"
+            ),
+        },
+    )
+    assert_every_mutant_survived(suite_report(root, max_mutants=5))
+
+
+def test_a_mutant_runs_under_typeguards_typechecked(tmp_path: Path) -> None:
+    # @typechecked compiles the function again from the module's source (inspect.getsource):
+    # from the file on disk, every mutant would behave as the original and survive.
+    root = write_project(
+        tmp_path,
+        {
+            "src/geo.py": """\
+                from typeguard import typechecked
+
+
+                @typechecked
+                def area(w: int, h: int) -> int:
+                    return w * h + 1
+                """,
+            "tests/test_geo.py": "from geo import area\n\ndef test_area():\n"
+            "    assert area(2, 3) == 7\n    assert area(0, 5) == 1\n",
+        },
+    )
+    report = suite_report(root, max_mutants=6)
+    (function,) = report.mutation.functions
+    assert function.tested, function.not_tested_reason
+    assert function.survived == 0
+    assert function.killed >= 1
+
+
 def test_code_found_through_pythonpath_runs_under_safe_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

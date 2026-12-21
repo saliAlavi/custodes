@@ -62,6 +62,7 @@ Changelog = "https://github.com/saliAlavi/custodes/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
+    "beartype>=0.22",
     "hypothesis>=6.100.0",
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -73,6 +74,7 @@ dev = [
     "jsonschema>=4.22",
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
+    "typeguard>=4.4",
 ]
 
 [build-system]

@@ -3586,7 +3586,10 @@ When the tests import the mutated file, under whatever name and however it is fo
 loader of the same kind (for pytest's rewriting, a plain one: an `assert` in the mutant fails
 with a plain message), under the file's own path (so `__file__`, tracebacks, line numbers and
 `inspect.getsource` show the mutant), with no bytecode read or written for it; every other module
-is imported as usual. Each run has its own temporary directory (`TMPDIR`) and pytest
+is imported as usual. So the checks that an import hook adds (`beartype.claw`, typeguard's
+`install_import_hook`) and the functions that a decorator compiles again from their source
+(typeguard's `@typechecked`) apply to the mutant too; the tests cover beartype 0.23 and
+typeguard 4.7. Each run has its own temporary directory (`TMPDIR`) and pytest
 `--basetemp`, so your own `pytest-of-<user>` directories are left alone, and report, log and
 debug files that your pytest options ask for (`--junitxml`, `log_file`, `--debug`) are written
 into the run's directory, not your project. `PYTHONHASHSEED=0` and a fixed Hypothesis seed keep
