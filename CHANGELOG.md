@@ -85,8 +85,9 @@ like, and the base exception is `custodes.errors.CustodesError`.
   pass.
 - **Abstraction notices:** `FLOAT_ABSTRACTION` and `STRING_ABSTRACTION` INFO findings say when a
   verdict rests on real arithmetic or on Z3's string alphabet.
-- **Findings:** 19 kinds in three severities (CRITICAL, WARNING, INFO).
-- **CLI** `custodes` with `audit`, `diff`, `disambiguate`, `bench` and `mcp`.
+- **Findings:** 25 kinds in four severities (CRITICAL, HIGH, WARNING, INFO). HIGH is used only
+  by `custodes audit-tests`; spec audits use the other three.
+- **CLI** `custodes` with `audit`, `audit-tests`, `diff`, `disambiguate`, `bench` and `mcp`.
   - Output as terminal text, JSON (the report plus `passed` and `failure_reasons`) or SARIF
     2.1.0. `audit --output` picks the format from the file suffix.
   - A CI gate with `failure_reasons`: CRITICAL findings, undecided hard-gate checks, unverified
@@ -106,6 +107,35 @@ like, and the base exception is `custodes.errors.CustodesError`.
     MCP `next_steps` say that a surviving mutant may be the correct behaviour.
   - All CLI output (reports, JSON, the `--version` line, summaries, errors and warnings) is
     written through `custodes.reporting.terminal`.
+- **`custodes audit-tests`** checks a pytest/unittest suite (ADR 0022):
+  - Static checks with `ast` and Z3, without running the tests: `NO_ASSERTIONS` (none, or none
+    reachable) and `TAUTOLOGICAL_ASSERTION` (Z3-proved for every value or every number; a
+    warning in tests about NaN or equality), CRITICAL; `BROAD_EXCEPTION_SWALLOW`,
+    `OVER_MOCKED_TEST` (proven, or WARNING when heuristic) and `TRIVIAL_HYPOTHESIS_ASSUME`,
+    HIGH. A static check that Z3 cannot decide is `SOLVER_UNKNOWN` and fails the gate.
+  - Tests are collected as pytest collects them, named by their pytest node id; skipped tests,
+    assertion helpers (also imported from the project's own files), checker calls and `raise`
+    count as described in REFERENCE 6.4.
+  - With `--target`, mutation testing: functions are mapped to the test files that explicitly
+    import them (also through relative imports, every import of a name, and the methods a
+    `conftest.py` fixture's object is used with), and only those files run against each
+    mutant, with pytest in a fresh, resource-limited interpreter. The runs watch which target
+    files are imported; the mutated file runs the mutant's text under its own path, through
+    a loader of the kind the project uses (its own import hooks and pytest's assertion
+    rewriting keep working; no file is written, line numbers, comments and
+    `inspect.getsource` are right, nothing else is shadowed), with private temporary
+    directories, report files and pytest cache. The project's pytest options are kept;
+    pytest-xdist, pytest-cov and `--pastebin` are turned off on the parsed configuration of
+    the plugins that are loaded. The tests must pass on the
+    original code first, and again after the mutants (else they are not repeatable). A
+    timeout (also from pytest-timeout), a collection error, a crash, a failure before the
+    mutated file is imported, or a loader that cannot run a mutant makes a mutant `UNKNOWN`,
+    never killed. A kill score below `--min-mks` is a HIGH `WEAK_TEST_SUITE` finding with the
+    surviving diffs. Ctrl-C (exit 130) and SIGTERM (exit 143) stop every run at once and
+    remove their files; runs also stop when Custodes is killed.
+  - `--fail-on` (default `high`), `# custodes: ignore[KIND]` suppression comments (reported,
+    in SARIF as `inSource` suppressions), JSON (`AuditTestsReport`) and SARIF output with rules
+    tagged `testing`. Exit codes as for `audit`.
 - **SARIF 2.1.0 export** for GitHub code scanning. It has one rule per finding kind (load errors
   use the `UNSUPPORTED_SPEC` rule, their finding kind), locations relative to the working
   directory, and stable partial fingerprints. It is validated against the official schema in the
@@ -157,8 +187,9 @@ like, and the base exception is `custodes.errors.CustodesError`.
   `custodes disambiguate` and `custodes bench --model`. The default model is `claude-opus-5-5`;
   `gpt*`, `o1`, `o3` and `o4` models use OpenAI. Every other feature works offline without API
   keys.
-- **Python API** (`custodes.api`): `audit_paths`, `audit_source`, `diff_sources`, `diff_paths`,
-  `verify_source`, `score_sources` and `disambiguate`, configured through `AuditConfig`.
+- **Python API** (`custodes.api`): `audit_paths`, `audit_source`, `audit_tests`, `diff_sources`,
+  `diff_paths`, `verify_source`, `score_sources` and `disambiguate`, configured through
+  `AuditConfig`.
   `cluster_specs(specs)` uses the default configuration when none is given. Work running inside
   a `custodes.cancellation.cancellation_scope` stops (`OperationCancelled`) when its token is
   cancelled, including Custodes' own concrete evaluation of clauses; a cancelled operation
@@ -204,6 +235,8 @@ like, and the base exception is `custodes.errors.CustodesError`.
     writes both), a hook that audits every file Claude edits
     (`docs/examples/agent/hook/`), other agents, and how to catch an agent that changes the
     contract instead of fixing the code (`custodes diff` against the approved contract).
+  - Manual section 7.6 walks through `custodes audit-tests` on an AI agent's tests
+    (`docs/examples/test_audit/`).
   - Every file the manual shows is under `docs/examples/`. `tests/test_manual.py` runs each
     command of the manual and compares its output with the page, and checks every link of the
     user documents.

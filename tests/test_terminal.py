@@ -51,6 +51,7 @@ from custodes.engines.verifier import verify_implementation
 from custodes.ir.schema import FunctionUnit, SpecIR
 from custodes.reporting import terminal as terminal_module
 from custodes.reporting.models import (
+    SPEC_AUDIT_SEVERITIES,
     AnalysisMode,
     AuditReport,
     CandidateSpec,
@@ -588,9 +589,10 @@ def test_findings_are_grouped_by_severity_with_clause_location_and_witness(
     audit_report: AuditReport, audit_text: str
 ) -> None:
     findings = [f for fn in audit_report.functions for f in fn.findings]
-    assert {f.severity for f in findings} == set(Severity)
+    # Spec audits use three severities (HIGH is for `custodes audit-tests` only).
+    assert {f.severity for f in findings} == set(SPEC_AUDIT_SEVERITIES)
     part = section(audit_text, "Findings (", "File-level errors")
-    counts = {s: sum(1 for f in findings if f.severity is s) for s in Severity}
+    counts = {s: sum(1 for f in findings if f.severity is s) for s in SPEC_AUDIT_SEVERITIES}
     assert_shows(
         part,
         f"Findings ({counts[Severity.CRITICAL]} critical, {counts[Severity.WARNING]} warning, "
@@ -603,8 +605,8 @@ def test_findings_are_grouped_by_severity_with_clause_location_and_witness(
     for finding in findings:
         group = section(
             part,
-            headers[list(Severity).index(finding.severity)],
-            headers[list(Severity).index(finding.severity) + 1]
+            headers[SPEC_AUDIT_SEVERITIES.index(finding.severity)],
+            headers[SPEC_AUDIT_SEVERITIES.index(finding.severity) + 1]
             if finding.severity is not Severity.INFO
             else None,
         )

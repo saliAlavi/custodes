@@ -1,4 +1,5 @@
-"""Application use cases: audit, diff, verify, score and disambiguate (ARCHITECTURE.md §4.7).
+"""Application use cases: audit, audit-tests, diff, verify, score and disambiguate
+(ARCHITECTURE.md §4.7).
 
 This is the only module that composes the engines; the CLI, the MCP server and
 library callers go through it.  It is a composition root: a function that is
@@ -19,6 +20,11 @@ audited.  The CI verdict is
 contributes nothing (load errors the adapter attributes to another function are
 dropped; file-level errors are kept), and if no input has it at all the report
 gets one error saying so.
+
+:func:`audit_tests` audits ordinary pytest/unittest suites (ADR 0022): static checks of
+every test, then -- with a ``target`` -- mutation testing of the target functions the tests
+import, run through a :class:`~custodes.runtime.pytest_runner.PytestRunner` it builds unless
+one is given.
 
 Nothing here needs an LLM: :func:`disambiguate` receives its generator as an
 argument, and the generator protocol is imported only for type checking, so
@@ -74,7 +80,9 @@ from custodes.errors import (
 from custodes.ir.parser import build_spec, parse_signature
 from custodes.ir.schema import FunctionUnit, Implementation, SourceSpan, SpecIR
 from custodes.reporting.models import (
+    DEFAULT_FAIL_ON,
     AuditReport,
+    AuditTestsReport,
     CandidateSpec,
     ClusteringReport,
     DisambiguationReport,
@@ -89,8 +97,11 @@ from custodes.reporting.models import (
     VerificationReport,
     VerificationStatus,
 )
-from custodes.runtime.base import FunctionExecutor
+from custodes.runtime.base import FunctionExecutor, SuiteRunner
+from custodes.runtime.pytest_runner import PytestRunner
 from custodes.runtime.sandbox import SubprocessExecutor
+from custodes.testaudit.mutation import MutationOptions
+from custodes.testaudit.suite import SuiteAuditRequest, audit_test_suite
 
 if TYPE_CHECKING:
     from custodes.llm.generator import SpecGenerator
@@ -102,6 +113,7 @@ __all__ = [
     "Language",
     "audit_paths",
     "audit_source",
+    "audit_tests",
     "audit_unit",
     "diff_paths",
     "diff_sources",
@@ -282,6 +294,82 @@ def audit_paths(
             )
         )
     return _report(collected, config, executor)
+
+
+def audit_tests(
+    paths: Sequence[Path | str],
+    *,
+    target: Path | str | None = None,
+    mutation: bool = True,
+    config: AuditConfig = DEFAULT_CONFIG,
+    max_mutants: int | None = None,
+    fail_on: Severity = DEFAULT_FAIL_ON,
+    python: str | None = None,
+    jobs: int = 1,
+    test_timeout_s: float = 300.0,
+    memory_mb: int | None = 4096,
+    project_root: Path | str | None = None,
+    runner: SuiteRunner | None = None,
+) -> AuditTestsReport:
+    """Audit a pytest/unittest test suite (``custodes audit-tests``, ADR 0022).
+
+    Every test in ``paths`` gets the static checks (``NO_ASSERTIONS``,
+    ``TAUTOLOGICAL_ASSERTION``, ``BROAD_EXCEPTION_SWALLOW``, ``OVER_MOCKED_TEST``,
+    ``TRIVIAL_HYPOTHESIS_ASSUME``).  With a ``target`` (and ``mutation`` true), each target
+    function that a test file imports and uses is mutated, and the test files that use it
+    run against every mutant; a kill score below ``config.min_mks`` is a
+    ``WEAK_TEST_SUITE`` finding.  Runs that time out, crash or cannot start are ``UNKNOWN``,
+    never killed.  Nothing here needs an LLM or the network.
+
+    Args:
+        paths: Test files and directories (in a directory: ``test_*.py`` and ``*_test.py``).
+        target: The code under test (a file or directory); ``None`` runs only the static
+            checks.
+        mutation: ``False`` skips mutation testing even with a ``target``.
+        config: Z3 time limit and seed, ``min_mks`` and the default ``max_mutants``.
+        max_mutants: Most mutants per function (``config.max_mutants`` when ``None``).
+        fail_on: The least serious finding severity that fails the gate.
+        python: The interpreter that runs the tests (default: the running one).
+        jobs: How many test runs may go at the same time.
+        test_timeout_s: Wall-clock limit of the baseline run, and the most any mutant run
+            gets.
+        memory_mb: Address-space limit of a test run (``None``: none).
+        project_root: Working directory of the test runs (default: the nearest directory
+            above the first test path with a ``pyproject.toml``, ``setup.cfg``, ``setup.py``,
+            ``pytest.ini`` or ``tox.ini``, else the current directory).
+        runner: Runs the tests (a :class:`PytestRunner` built from ``python``, ``jobs`` and
+            ``memory_mb`` when ``None``).
+
+    Raises:
+        ExecutionError: if no test run can be started (no such interpreter).
+        ValueError: for ``max_mutants`` or ``jobs`` below 1, or a ``test_timeout_s`` that is
+            not positive.
+    """
+    options = MutationOptions(
+        min_mks=config.min_mks,
+        max_mutants=config.max_mutants if max_mutants is None else max_mutants,
+        test_timeout_s=test_timeout_s,
+    )
+    request = SuiteAuditRequest(
+        paths=[Path(p) for p in paths],
+        target=None if target is None else Path(target),
+        mutation=mutation,
+        config=config,
+        options=options,
+        fail_on=fail_on,
+        project_root=None if project_root is None else Path(project_root),
+    )
+
+    def build_runner() -> SuiteRunner:
+        if runner is not None:
+            return runner
+        return PytestRunner(
+            python=python, jobs=jobs, memory_mb=memory_mb, hypothesis_seed=config.random_seed
+        )
+
+    report = audit_test_suite(request, build_runner)
+    check_cancelled()
+    return report
 
 
 def audit_source(

@@ -20,11 +20,41 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class Severity(StrEnum):
-    """How serious a finding is.  ``CRITICAL`` findings fail ``custodes audit``."""
+    """How serious a finding is.  ``CRITICAL`` findings fail ``custodes audit``.
+
+    ``HIGH`` is used only by ``custodes audit-tests`` (ADR 0022 §3), whose gate fails on
+    findings at or above its ``fail_on`` severity (``HIGH`` by default).
+    """
 
     CRITICAL = "critical"
+    HIGH = "high"
     WARNING = "warning"
     INFO = "info"
+
+
+SPEC_AUDIT_SEVERITIES: Final[tuple[Severity, ...]] = (
+    Severity.CRITICAL,
+    Severity.WARNING,
+    Severity.INFO,
+)
+"""The severities a spec audit (``custodes audit``) can report, most serious first."""
+
+SEVERITY_RANK: Final[dict[Severity, int]] = {
+    Severity.CRITICAL: 3,
+    Severity.HIGH: 2,
+    Severity.WARNING: 1,
+    Severity.INFO: 0,
+}
+"""How serious each severity is: a larger rank is more serious."""
+
+
+def at_least(severity: Severity, threshold: Severity) -> bool:
+    """Whether ``severity`` is as serious as ``threshold`` or more.
+
+    >>> at_least(Severity.CRITICAL, Severity.HIGH), at_least(Severity.WARNING, Severity.HIGH)
+    (True, False)
+    """
+    return SEVERITY_RANK[severity] >= SEVERITY_RANK[threshold]
 
 
 class SolverStatus(StrEnum):
@@ -62,6 +92,27 @@ class FindingKind(StrEnum):
     FLOAT_ABSTRACTION = "FLOAT_ABSTRACTION"
     STRING_ABSTRACTION = "STRING_ABSTRACTION"
     WITNESS_REPLAY_MISMATCH = "WITNESS_REPLAY_MISMATCH"
+    # custodes audit-tests (ADR 0022): static checks of test code
+    NO_ASSERTIONS = "NO_ASSERTIONS"
+    TAUTOLOGICAL_ASSERTION = "TAUTOLOGICAL_ASSERTION"
+    BROAD_EXCEPTION_SWALLOW = "BROAD_EXCEPTION_SWALLOW"
+    OVER_MOCKED_TEST = "OVER_MOCKED_TEST"
+    TRIVIAL_HYPOTHESIS_ASSUME = "TRIVIAL_HYPOTHESIS_ASSUME"
+    # custodes audit-tests: mutation testing of the code under test
+    WEAK_TEST_SUITE = "WEAK_TEST_SUITE"
+
+
+TEST_AUDIT_KINDS: Final = frozenset(
+    {
+        FindingKind.NO_ASSERTIONS,
+        FindingKind.TAUTOLOGICAL_ASSERTION,
+        FindingKind.BROAD_EXCEPTION_SWALLOW,
+        FindingKind.OVER_MOCKED_TEST,
+        FindingKind.TRIVIAL_HYPOTHESIS_ASSUME,
+        FindingKind.WEAK_TEST_SUITE,
+    }
+)
+"""The finding kinds only ``custodes audit-tests`` reports (ADR 0022)."""
 
 
 class AnalysisMode(StrEnum):
@@ -697,3 +748,243 @@ class AuditReport(_Model):
     def passed(self) -> bool:
         """CI verdict (exit code 0): true exactly when :attr:`failure_reasons` is empty."""
         return not self.failure_reasons
+
+
+# ---------------------------------------------------------------------------
+# custodes audit-tests (ADR 0022)
+# ---------------------------------------------------------------------------
+
+UNDECIDED_TEST_CHECK_KIND: Final = FindingKind.SOLVER_UNKNOWN
+"""Kind of the finding for a static test check whose Z3 query ended ``UNKNOWN``."""
+
+DEFAULT_FAIL_ON: Final = Severity.HIGH
+"""Least serious finding severity that fails the ``audit-tests`` gate by default."""
+
+
+class AuditedTest(_Model):
+    """One test function or method that ``custodes audit-tests`` read.
+
+    Attributes:
+        test_id: The pytest node id, ``path::Class::name`` (``path::name`` for a function).
+        path: The test file, as given or found.
+        line: Line of the ``def`` (1-based).
+        framework: ``"unittest"`` for a method of a ``unittest.TestCase`` subclass, else
+            ``"pytest"``.
+        hypothesis: Whether the test is decorated with Hypothesis' ``@given``.
+        assertions: How many reachable assertions the static checks found in it (including
+            those in the same-file helpers it calls).
+    """
+
+    test_id: str
+    path: str
+    line: int
+    framework: Literal["pytest", "unittest"] = "pytest"
+    hypothesis: bool = False
+    assertions: int = 0
+
+
+class SuiteMutant(_Model):
+    """One mutant of a target function and whether the mapped tests noticed it.
+
+    Attributes:
+        mutant_id: ``M001``, ``M002``, ... per function, in source order.
+        operator: The mutation family.
+        description: ``"line 3: `a <= b` -> `a < b`"`` (lines of the target file).
+        line: Line of the mutated site in the target file.
+        original: The code around the site before the mutation.
+        mutated: The same code after the mutation.
+        diff: Unified diff (one line of context) of the target file, original to mutant (of
+            the unparsed function when the mutant could not be put into the file).
+        status: ``KILLED`` (a mapped test failed), ``SURVIVED`` (every mapped test passed) or
+            ``UNKNOWN`` (the run timed out, crashed, ended with another pytest status, or
+            did not import the mutated module): never counted as killed.
+        killed_by: The first test that failed (a pytest node id), for ``KILLED``.
+        reason: Why the mutant is ``UNKNOWN``.
+    """
+
+    mutant_id: str
+    operator: MutationOperator
+    description: str
+    line: int | None = None
+    original: str = ""
+    mutated: str = ""
+    diff: str = ""
+    status: MutantStatus
+    killed_by: str | None = None
+    reason: str | None = None
+
+
+class TargetFunctionMutation(_Model):
+    """Mutation testing of one target function against the test files that import it.
+
+    ``mks`` is ``killed / (killed + survived)``, ``None`` when that is ``0 / 0``.
+    ``UNKNOWN`` mutants are in neither count; :attr:`mks_lower_bound` is the score if they
+    all survived (ADR 0011).  ``tested`` is ``False`` when no mutant could be run (the
+    tests fail on the original code, time out, are all skipped, or never import the module):
+    ``not_tested_reason`` says why, and the gate fails.
+    """
+
+    function: str
+    module: str
+    path: str
+    line: int
+    test_files: list[str] = Field(default_factory=list)
+    tested: bool = True
+    not_tested_reason: str | None = None
+    total_candidates: int = 0
+    evaluated: int = 0
+    killed: int = 0
+    survived: int = 0
+    unknown: int = 0
+    mks: float | None = None
+    threshold: float = 0.85
+    mutants: list[SuiteMutant] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+
+    @property
+    def mks_lower_bound(self) -> float | None:
+        """``killed / (killed + survived + unknown)``; ``None`` when that denominator is zero."""
+        total = self.killed + self.survived + self.unknown
+        return self.killed / total if total else None
+
+
+class MutationTesting(_Model):
+    """The mutation-testing part of an ``audit-tests`` report.
+
+    Attributes:
+        requested: Whether a ``--target`` was given and ``--no-mutation`` was not.
+        target: The ``--target`` path, if any.
+        skipped_reason: Why mutation testing did not run at all (``None`` when it ran).
+        python: The interpreter that ran the tests.
+        functions: One entry per mapped target function, in target file and source order.
+        unmapped: Target functions (``module.qualname``) that no test file imports.
+        not_mutated: Mapped functions Custodes cannot mutate, with why
+            (``"shop.cart.load: async functions are not mutated"``).
+        notes: What the mapping left out on purpose (module names two target files claim).
+    """
+
+    requested: bool = False
+    target: str | None = None
+    skipped_reason: str | None = None
+    python: str | None = None
+    functions: list[TargetFunctionMutation] = Field(default_factory=list)
+    unmapped: list[str] = Field(default_factory=list)
+    not_mutated: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class AuditTestsReport(_Model):
+    """The result of ``custodes audit-tests`` (ADR 0022).
+
+    As for :class:`AuditReport`, the CI verdict (:attr:`passed`,
+    :attr:`failure_reasons`) is a pair of properties that JSON writers add themselves.
+
+    Attributes:
+        files: The test files read, as given or found (a file that could not be read is only
+            in :attr:`errors`).
+        tests: Every test found, in file and source order.
+        findings: The static findings, in file and source order.
+        suppressed: Static findings a ``# custodes: ignore[...]`` comment suppressed: listed,
+            not part of the gate.
+        errors: Files that could not be read (CRITICAL ``UNSUPPORTED_SPEC`` findings).
+        mutation: The mutation-testing part.
+        min_mks: The minimum kill score.
+        fail_on: The least serious severity that fails the gate (``CRITICAL`` always does).
+    """
+
+    tool: str = "custodes"
+    command: Literal["audit-tests"] = "audit-tests"
+    version: str
+    files: list[str] = Field(default_factory=list)
+    tests: list[AuditedTest] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    suppressed: list[Finding] = Field(default_factory=list)
+    errors: list[Finding] = Field(default_factory=list)
+    mutation: MutationTesting = Field(default_factory=MutationTesting)
+    min_mks: float = 0.85
+    fail_on: Severity = DEFAULT_FAIL_ON
+
+    @property
+    def all_findings(self) -> list[Finding]:
+        """Load errors, then the static findings, then the mutation findings."""
+        return [
+            *self.errors,
+            *self.findings,
+            *(f for fn in self.mutation.functions for f in fn.findings),
+        ]
+
+    @property
+    def failure_reasons(self) -> list[str]:
+        """Why the CI verdict fails, one sentence per reason; empty when it passes.
+
+        The gate fails on:
+
+        * a load error, and any finding at least as serious as :attr:`fail_on` (``CRITICAL``
+          always), except ``WEAK_TEST_SUITE`` and ``SOLVER_UNKNOWN``, which have their own
+          rules below;
+        * a static check whose Z3 query ended ``UNKNOWN`` (an undecided check is not a pass);
+        * mutation testing that was requested but tested no function: none was mapped (no
+          test file imports anything from the target), or none of those mapped could be
+          mutated (:attr:`MutationTesting.not_mutated`);
+        * a target function that could not be mutation-tested;
+        * a kill score below :attr:`min_mks`, and ``UNKNOWN`` mutants that could bring it
+          below (:attr:`TargetFunctionMutation.mks_lower_bound`).
+        """
+        own_rule = {FindingKind.WEAK_TEST_SUITE, UNDECIDED_TEST_CHECK_KIND}
+        reasons = [
+            f"{f.kind.value} in `{f.function}`: {f.message}"
+            for f in self.all_findings
+            if f.kind not in own_rule
+            and (f.severity is Severity.CRITICAL or at_least(f.severity, self.fail_on))
+        ]
+        reasons.extend(
+            f"`{f.function}`: the solver could not decide whether {f.clause or 'a check'} "
+            "holds; an undecided check is not a pass"
+            for f in self.all_findings
+            if f.kind is UNDECIDED_TEST_CHECK_KIND
+        )
+        mutation = self.mutation
+        if mutation.requested and mutation.skipped_reason is None and not mutation.functions:
+            if mutation.not_mutated:
+                count = len(mutation.not_mutated)
+                reasons.append(
+                    f"mutation testing of `{mutation.target}` mapped {count} "
+                    f"function{'s' if count != 1 else ''}, but none could be mutated (see "
+                    "`not_mutated`), so nothing was mutation-tested"
+                )
+            else:
+                reasons.append(
+                    f"mutation testing of `{mutation.target}` found no target function that a "
+                    "test file imports and uses, so nothing was mutation-tested"
+                )
+        for fn in mutation.functions:
+            reason = _target_failure(fn, self.min_mks)
+            if reason is not None:
+                reasons.append(reason)
+        return reasons
+
+    @property
+    def passed(self) -> bool:
+        """CI verdict (exit code 0): true exactly when :attr:`failure_reasons` is empty."""
+        return not self.failure_reasons
+
+
+def _target_failure(fn: TargetFunctionMutation, min_mks: float) -> str | None:
+    """Why one target function fails the ``audit-tests`` gate, if it does."""
+    if not fn.tested:
+        return f"`{fn.function}`: not mutation-tested: {fn.not_tested_reason}; not a pass"
+    if fn.mks is not None and fn.mks < min_mks:
+        score, minimum = score_texts(fn.mks, min_mks)
+        return f"`{fn.function}`: mutation kill score {score} is below the minimum {minimum}"
+    lowest = fn.mks_lower_bound
+    if fn.unknown and lowest is not None and lowest < min_mks:
+        low, minimum = score_texts(lowest, min_mks)
+        score = "undetermined" if fn.mks is None else score_texts(fn.mks, min_mks)[0]
+        count = counted(fn.unknown, "mutant")
+        they = agree(fn.unknown, "it survives", "they survive")
+        return (
+            f"`{fn.function}`: {count} could not be classified; the mutation kill score "
+            f"({score}) could be as low as {low} if {they}, below the minimum {minimum}; an "
+            "undecided mutant is not a pass"
+        )
+    return None

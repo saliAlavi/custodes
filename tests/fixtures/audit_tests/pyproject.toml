@@ -1,0 +1,4 @@
+# A small project for `custodes audit-tests` (tests/test_audit_tests.py).
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

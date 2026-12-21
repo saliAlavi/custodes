@@ -34,6 +34,14 @@ Read this before you run Custodes on code you did not write.
 - **Engines 2 and 4 run the audited code.** `custodes audit` on a Python file imports the module
   and calls the function, and its mutants, in a sandbox worker process. So do the MCP tools
   `audit_python_spec`, `verify_python_impl` and `score_spec_rlvr`, and the benchmark.
+- **`custodes audit-tests` without `--target` (or with `--no-mutation`) runs nothing.** Its
+  static checks read the test files with `ast` and query Z3.
+- **`custodes audit-tests --target` runs your test suite.** It runs pytest on your test files,
+  once on the original code and once per mutant, with `conftest.py` files, fixtures and plugins
+  as pytest would load them. Each run is a separate process with a time limit, an address-space
+  limit and a CPU limit, and processes it leaves behind are killed (Linux, best effort), but it
+  has your user's permissions, your environment variables, and full filesystem and network
+  access, exactly as when you run `pytest` yourself.
 - **The sandbox is not a security boundary.** The worker has a per-call timeout, an overall
   wall-clock limit, address-space and CPU limits and no core dumps. On Linux, processes it leaves
   behind are killed (best effort). It has **no filesystem or network isolation** (see
@@ -50,7 +58,9 @@ These are vulnerabilities, and worth a private report:
 - A way to make Custodes execute code while only *loading* a spec: `custodes diff`, or
   `custodes audit` on an SMT-LIB2 file.
 - An escape from the sandbox's resource limits, or a sandbox process that survives the run on
-  Linux.
+  Linux (the same applies to the test runs of `custodes audit-tests --target`).
+- A way to make `custodes audit-tests` run any code without `--target`, or to make it modify the
+  files under `--target`.
 - A verdict that passes the CI gate for a spec Custodes has in fact not checked, for example an
   `UNKNOWN` reported as a pass.
 

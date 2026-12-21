@@ -1,4 +1,5 @@
-"""SARIF 2.1.0 export of an :class:`~custodes.reporting.models.AuditReport`.
+"""SARIF 2.1.0 export of an :class:`~custodes.reporting.models.AuditReport` or
+:class:`~custodes.reporting.models.AuditTestsReport`.
 
 :func:`to_sarif` turns an audit into one SARIF log (OASIS SARIF 2.1.0,
 <https://docs.oasis-open.org/sarif/sarif/v2.1.0/>) that GitHub Code Scanning
@@ -12,7 +13,8 @@ The log has exactly one run:
   :class:`~custodes.reporting.models.FindingKind` member in enum order (``id`` =
   the kind's value, ``name`` = its CamelCase form, short and full descriptions,
   help text, ``defaultConfiguration.level`` from the kind's typical severity,
-  ``properties.tags`` :data:`RULE_TAGS`).  There is no other rule: a file or
+  ``properties.tags`` :data:`RULE_TAGS`, or :data:`TEST_RULE_TAGS` for the kinds only
+  ``audit-tests`` reports).  There is no other rule: a file or
   function that could not be loaded is a ``CRITICAL`` ``UNSUPPORTED_SPEC``
   finding (ADR 0013 §2) and uses that kind's rule, like every other finding.
   A kind added to the enum later gets a rule with generic text, so the exporter
@@ -53,6 +55,11 @@ The log has exactly one run:
   trailing slash) when ``base_path`` is given; ``run.properties.custodes``
   carries the CI verdict (``passed``, ``failure_reasons``, ``min_mks``, ``files``).
 
+For an ``audit-tests`` report (ADR 0022) the results are its load errors, its static
+findings, then the findings of its mutation testing; the findings a ``# custodes:
+ignore`` comment suppressed follow, each with ``suppressions: [{"kind": "inSource"}]``.
+The verdict also has ``command`` (``"audit-tests"``) and ``fail_on``.
+
 Everything is JSON-safe (``json.dumps(..., allow_nan=False)`` succeeds):
 non-finite floats become the strings ``"nan"``, ``"inf"`` and ``"-inf"``, an
 ``int`` too long for Python to write as text (an implementation can return one)
@@ -90,7 +97,9 @@ from pydantic import JsonValue
 
 from custodes import __version__
 from custodes.reporting.models import (
+    TEST_AUDIT_KINDS,
     AuditReport,
+    AuditTestsReport,
     Finding,
     FindingKind,
     FunctionAudit,
@@ -108,6 +117,7 @@ __all__ = [
     "SARIF_SCHEMA_URI",
     "SARIF_VERSION",
     "SRCROOT_BASE_ID",
+    "TEST_RULE_TAGS",
     "TOOL_NAME",
     "home_page",
     "information_uri",
@@ -131,10 +141,13 @@ error has the same id in the terminal, JSON and SARIF output; there is no extra 
 FINGERPRINT_KEY: Final = "custodesFinding/v1"
 """Key of the Custodes fingerprint in ``partialFingerprints``."""
 RULE_TAGS: Final[tuple[str, ...]] = ("custodes", "specification")
-"""``properties.tags`` of every rule."""
+"""``properties.tags`` of every rule except those of :data:`TEST_RULE_TAGS`."""
+TEST_RULE_TAGS: Final[tuple[str, ...]] = ("custodes", "testing")
+"""``properties.tags`` of the rules of the kinds only ``custodes audit-tests`` reports."""
 
 LEVELS: Final[Mapping[Severity, str]] = {
     Severity.CRITICAL: "error",
+    Severity.HIGH: "error",
     Severity.WARNING: "warning",
     Severity.INFO: "note",
 }
@@ -275,9 +288,10 @@ _RULE_TEXTS: Final[dict[str, _RuleText]] = {
     ),
     FindingKind.UNSUPPORTED_SPEC.value: _RuleText(
         "A spec could not be loaded or uses a construct Custodes cannot analyse.",
-        "The file could not be read or parsed, or the contract or its signature uses syntax, "
-        "types or operations outside the supported grammar, so it was not analysed.  The other "
-        "functions of the file are still audited.",
+        "The file could not be read or parsed (for `custodes audit-tests`: a test or target "
+        "file), or the contract or its signature uses syntax, types or operations outside the "
+        "supported grammar, so it was not analysed.  The other functions and files are still "
+        "audited.",
         "Fix the reported syntax or contract error, or rewrite the clause within the supported "
         "grammar (SPECS.md §5).",
         Severity.CRITICAL,
@@ -312,15 +326,76 @@ _RULE_TEXTS: Final[dict[str, _RuleText]] = {
         "Check the witness by hand, or state the clause so that float rounding does not matter.",
         Severity.WARNING,
     ),
+    FindingKind.NO_ASSERTIONS.value: _RuleText(
+        "A test checks nothing.",
+        "The test has no assertion that can run (no `assert`, assertion method, `pytest.raises` "
+        "or assertion helper), or its only assertions are unreachable, so it passes whatever "
+        "the code under test does.  Hypothesis `@given` tests and skipped tests are not "
+        "flagged.",
+        "Assert on the result, or use `pytest.raises` for an expected error.  A smoke test that "
+        "only checks that nothing raises can say so with `# custodes: ignore[NO_ASSERTIONS]`.",
+        Severity.CRITICAL,
+    ),
+    FindingKind.TAUTOLOGICAL_ASSERTION.value: _RuleText(
+        "An assertion can never fail.",
+        "The asserted condition is true whatever the code under test does: a constant, a "
+        "non-empty tuple (`assert (x, 'message')`), `assert mock.called_once_with(...)` (not an "
+        "assertion method), or a condition that Z3 proves true for every value (`len(x) >= 0`, "
+        "`x is x`).  A condition proved only for values compared as numbers (`x == x` fails "
+        "for NaN) says so in `details.holds_for`, and is a warning in a test about NaN or "
+        "equality.",
+        "Compare the result with an expected value computed independently of the code under test.",
+        Severity.CRITICAL,
+    ),
+    FindingKind.BROAD_EXCEPTION_SWALLOW.value: _RuleText(
+        "A test hides errors.",
+        "A broad handler (`except Exception:`, `except BaseException:`, a bare `except:`, or "
+        "`except AssertionError:` around the test's own assertions) whose body only passes, "
+        "returns, prints or logs, or `pytest.raises(Exception)` / `assertRaises(Exception)` "
+        "without `match=` that never inspects the error, lets the test pass when the code "
+        "fails in an unexpected way.",
+        "Catch only the exception you expect and assert on it, e.g. "
+        "`pytest.raises(ValueError, match='...')`.",
+        Severity.HIGH,
+    ),
+    FindingKind.OVER_MOCKED_TEST.value: _RuleText(
+        "A test checks only its own mocks.",
+        "Proven (`details.evidence` = `proven`): every assertion reads only values the test's "
+        "mocks were set up to produce, and the test calls no production code.  Heuristic "
+        "(`heuristic`, a warning): the test replaces the function it is named after with a "
+        "stand-in and calls the stand-in.",
+        "Call the real code under test and mock only its dependencies.",
+        Severity.HIGH,
+    ),
+    FindingKind.TRIVIAL_HYPOTHESIS_ASSUME.value: _RuleText(
+        "Hypothesis assumptions reject every input.",
+        "`assume(False)`, or unconditional `assume(...)` calls that Z3 proves cannot all hold "
+        "(together with the bounds of the `@given` strategies), make Hypothesis discard every "
+        "generated example, so the property is never checked.",
+        "Remove the contradictory assumption, or generate the values you need with the "
+        "strategy (`st.integers(min_value=...)`).",
+        Severity.HIGH,
+    ),
+    FindingKind.WEAK_TEST_SUITE.value: _RuleText(
+        "The tests miss changes to the code they test.",
+        "Single-point mutants of a target function still pass every test file that imports "
+        "it: the mutation kill score killed / (killed + survived) is below the minimum.  Runs "
+        "that time out, crash or cannot start are UNKNOWN and never counted as killed.",
+        "Add assertions that fail for the surviving mutants the result lists.  A survivor can "
+        "also be an equivalent mutant (one that behaves exactly like the original).",
+        Severity.HIGH,
+    ),
 }
 """Documentation of every known rule, keyed by rule id."""
 
 
-def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str, JsonValue]:
+def to_sarif(
+    report: AuditReport | AuditTestsReport, *, base_path: Path | None = None
+) -> dict[str, JsonValue]:
     """Export ``report`` as a SARIF 2.1.0 log (one run; see the module docstring).
 
     Args:
-        report: The audit to export.
+        report: The audit (``custodes audit`` or ``custodes audit-tests``) to export.
         base_path: The source root (e.g. the repository checkout).  Paths under it
             become relative URIs with ``uriBaseId`` ``%SRCROOT%``, and the run's
             ``originalUriBaseIds`` maps ``%SRCROOT%`` to its ``file://`` URI.
@@ -345,19 +420,39 @@ def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str,
         )
         for error in report.errors
     ]
-    for function in report.functions:
-        results.extend(
-            _result(
+    if isinstance(report, AuditTestsReport):
+        located = [
+            *((f, False) for f in report.findings),
+            *((f, False) for fn in report.mutation.functions for f in fn.findings),
+            *((f, True) for f in report.suppressed),
+        ]
+        for finding, suppressed in located:
+            result = _result(
                 finding,
                 rule_id=finding.kind.value,
                 rule_index=rule_index[finding.kind.value],
-                function=function,
+                function=None,
                 locator=locator,
                 fingerprints=fingerprints,
                 is_load_error=False,
             )
-            for finding in function.findings
-        )
+            if suppressed:
+                result["suppressions"] = [{"kind": "inSource"}]
+            results.append(result)
+    else:
+        for function in report.functions:
+            results.extend(
+                _result(
+                    finding,
+                    rule_id=finding.kind.value,
+                    rule_index=rule_index[finding.kind.value],
+                    function=function,
+                    locator=locator,
+                    fingerprints=fingerprints,
+                    is_load_error=False,
+                )
+                for finding in function.findings
+            )
 
     rules: list[JsonValue] = [_rule(rule_id) for rule_id in rule_ids]
     driver: dict[str, JsonValue] = {
@@ -376,6 +471,8 @@ def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str,
         "min_mks": _json_safe(report.min_mks),
         "files": [_text(path) for path in report.files],
     }
+    if isinstance(report, AuditTestsReport):
+        verdict = {"command": report.command, **verdict, "fail_on": report.fail_on.value}
     run: dict[str, JsonValue] = {
         "tool": {"driver": driver},
         "invocations": [invocation],
@@ -397,7 +494,8 @@ def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str,
 def _rule(rule_id: str) -> dict[str, JsonValue]:
     """The ``reportingDescriptor`` of one rule."""
     text = _RULE_TEXTS.get(rule_id) or _generic_rule_text(rule_id)
-    tags: list[JsonValue] = list(RULE_TAGS)
+    testing = rule_id in {kind.value for kind in TEST_AUDIT_KINDS}
+    tags: list[JsonValue] = list(TEST_RULE_TAGS if testing else RULE_TAGS)
     return {
         "id": rule_id,
         "name": _camel_case(rule_id),

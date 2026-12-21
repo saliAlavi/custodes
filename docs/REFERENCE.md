@@ -354,12 +354,15 @@ A **finding** is one issue or notice about one function. Every finding has a *ki
 `WEAK_SPEC`) and a *severity*:
 
 - **CRITICAL**: a defect. Every CRITICAL finding fails the CI gate.
+- **HIGH**: (`custodes audit-tests` only) a test that cannot do its job, for example one that
+  swallows every error. It fails the `audit-tests` gate unless `--fail-on critical` is given
+  (except `WEAK_TEST_SUITE`, which follows the `--min-mks` rule whatever `--fail-on` is).
 - **WARNING**: a problem to look at. Warnings alone do not fail the gate (but see `WEAK_SPEC`
   and the gate rules below).
 - **INFO**: a notice about how a result was obtained, for example "this was sampled, not
   proved".
 
-Section [6.4](#64-every-finding-kind) lists all 19 kinds.
+Section [6.4](#64-every-finding-kind) lists all 25 kinds.
 
 ### 2.6 The mutation kill score
 
@@ -3349,12 +3352,18 @@ the kind.
 | `IMPL_UNVERIFIED` | WARNING | Engine 4 | Engine 4 ended `UNKNOWN`: no proof and no conclusive sample (or the module could not be loaded in the sandbox). The gate fails ("the implementation is not verified (unknown)"). | Read the reason; make the module loadable; raise time limits. |
 | `PROOF_CONTRADICTED` | WARNING | Engine 4 | Z3 proved the contract, but running the implementation on a sampled valid input breaks it. The verdict is `VIOLATED` (the `IMPL_VIOLATION` next to it fails the gate). The message names the input and the cause: the `float` abstraction, a character above U+2FFFF, a call that does not finish in time, or a symbolic model that does not match the code. | Fix the code or the contract for that input; for floats, use tolerances. |
 | `PROOF_UNCHECKED` | INFO | Engine 4 | Z3 proved the contract, but the cross-check could not run the implementation (for example no valid input exists, or the module does not load in the sandbox). The verdict rests on the proof alone. | Read the reason. |
-| `SOLVER_UNKNOWN` | WARNING | Engines 1 to 4 | Z3 answered unknown for a query (timeout, or quantifiers too hard). Never a pass. On a hard-gate check the gate fails; elsewhere the engine falls back to sampling or leaves the check undecided. | Raise `--timeout-ms`, simplify the clause, add domain bounds; for quantifiers, raise `quantifier_bound` (API). |
-| `UNSUPPORTED_SPEC` | CRITICAL | loader | A file or function could not be loaded: missing or unreadable path, syntax error, unsupported type or construct, `--fn` not found. Also a contract that is not audited (on a method, a nested function, a function inside an `if`/`try`/`with`/`for`/`while` block, or applied without `@`), and a contracted function that may be rebound. | Fix the construct or the path; move the contract to a module-level function. |
+| `SOLVER_UNKNOWN` | WARNING | Engines 1 to 4, `audit-tests` | Z3 answered unknown for a query (timeout, or quantifiers too hard). Never a pass. On a hard-gate check the gate fails; elsewhere the engine falls back to sampling or leaves the check undecided. In `audit-tests`, an undecided static check fails the gate. | Raise `--timeout-ms`, simplify the clause, add domain bounds; for quantifiers, raise `quantifier_bound` (API). |
+| `UNSUPPORTED_SPEC` | CRITICAL | loader | A file or function could not be loaded: missing or unreadable path, syntax error, unsupported type or construct, `--fn` not found; for `audit-tests`, a test or target file that cannot be read or parsed. Also a contract that is not audited (on a method, a nested function, a function inside an `if`/`try`/`with`/`for`/`while` block, or applied without `@`), and a contracted function that may be rebound. | Fix the construct or the path; move the contract to a module-level function. |
 | `SYMBOLIC_FALLBACK` | INFO | Engines 2, 4 | The code was run on samples instead of being translated to Z3 (loops, calls to non-builtin functions, list literals and other unsupported constructs, module code that can change at run time what a name refers to; for mutants also an UNKNOWN query, while Engine 4 reports an UNKNOWN query as `SOLVER_UNKNOWN`). The result is bounded evidence, not a proof. | Accept it, or write the function without loops for a proof. |
 | `FLOAT_ABSTRACTION` | INFO | Engines 1 to 4 | `float` values were analysed as exact real numbers. | Do not trust exact float equalities; use tolerances and runtime checks. |
 | `STRING_ABSTRACTION` | INFO | Engines 1 to 4 | `str` values were analysed as Z3 strings, whose characters end at U+2FFFF. | Usually nothing; matters only for characters above U+2FFFF. |
 | `WITNESS_REPLAY_MISMATCH` | WARNING | Engines 1 to 4 | A witness from Z3 does not reproduce in Python, usually because of the float abstraction. The symbolic verdict is kept. | Treat that verdict with care; check the input by hand or with a runtime check. |
+| `NO_ASSERTIONS` | CRITICAL | `audit-tests` | The test has no assertion that can run: none at all, or only after a `return`/`raise` or in an `if False:` branch. These count: `assert`; `raise` outside an `except` handler (a skip, `raise unittest.SkipTest(...)` or `raise pytest.skip.Exception(...)`, is no assertion); `pytest.raises`, `pytest.warns`, `pytest.deprecated_call` and `pytest.fail`; `self.assert*` and `self.fail`; mock `assert_*` methods; calls of `pytest_check`, `approvaltests` and Playwright's `expect`, and of library functions named `assert*`, `check*`, `verify*` or `expect*`; and helpers with an assertion that the test calls or passes on (nested functions, functions and classes of the test file, methods reached through `self`, `cls`, `super()` or a base class of the same file, and functions imported from the project's own files, where only an `assert`, an assertion call or `raise AssertionError` counts: an error that the code under test raises is not a check, but an `assert` inside it is taken as one). A function whose code Custodes can read is judged by that code, whatever its name: a `check_stock()` of the code under test without an assertion is no assertion. Not reported: a `@given` test without assertions (it checks that nothing raises), a test skipped unconditionally (`@pytest.mark.skip`, `@unittest.skip` or `pytestmark` on it or its class), and one that always skips itself (a `pytest.skip()`, `self.skipTest()` or `raise unittest.SkipTest(...)` statement of its body, before any `return` or `raise`). An assertion in a `try` body whose handler swallows the error still counts: that handler is a `BROAD_EXCEPTION_SWALLOW`. | Assert on the result, or use `pytest.raises` for an expected error. |
+| `TAUTOLOGICAL_ASSERTION` | CRITICAL (WARNING in a test about NaN or equality, or when the proof assumes stable reads) | `audit-tests` | The assertion cannot fail: a true constant, a non-empty tuple (`assert (x, "message")`), a mock attribute typo (`assert m.called_once_with(...)` or `assert m.called_once`: always true on Python 3.11, an `AttributeError` on 3.12 and later), or a condition that Z3 proves true for every value (`len(x) >= 0`, `x is x` for a plain name) or for every number (`x == x`, `x >= 0 or x < 0`; `details.holds_for` says which). A proof that holds only if reading the same attribute or item twice gives the same value (`obj.size == obj.size`) is a WARNING with `details.assumes: "stable reads"`. | Compare with an expected value; for NaN use `math.isnan`. |
+| `BROAD_EXCEPTION_SWALLOW` | HIGH | `audit-tests` | `except:`/`except Exception:`/`except BaseException:` (or `except AssertionError:`) whose body only passes, logs, prints, returns or continues, unless an assertion checks the outcome afterwards (in `finally`, after the `try` on a name its body binds, or in the `else` of a retry loop), or the handler is cleanup in the `finally` of a `try` that holds the test's assertions; a broad handler whose `try` has an `else` that fails the test (the written-out `pytest.raises(Exception)`: it passes for any error, a `TypeError` from a typo too; a narrow handler such as `except ValueError:` with that `else` is no finding); `pytest.raises(Exception)` without `match=` whose error the test never reads; `self.assertRaises(Exception)`. | Catch the exception you expect and assert on it (`match=`, `assertRaisesRegex`), or let errors propagate. |
+| `OVER_MOCKED_TEST` | HIGH (`evidence: proven`) or WARNING (`evidence: heuristic`) | `audit-tests` | Proven: the test makes or patches a mock, runs no production code (a call of anything but a mock, a patched stand-in or a framework function, or an import of a project module, counts as production code), and every assertion reads only values its own mocks produce, literals and framework names. A patch that still runs the real code (`wraps=`, a `side_effect` function, a replacement that is not a constant, a mock or a function of the test file) is no stand-in, and neither is a name imported before the patch (`from shop.cart import total` keeps the real function). Heuristic: the test patches the function it is named after (`test_discount` and `shop.pricing.discount`) and calls the stand-in in its place. | Call the real code and mock only its dependencies. |
+| `TRIVIAL_HYPOTHESIS_ASSUME` | HIGH (WARNING when the proof assumes stable reads) | `audit-tests` | `assume(False)`, `assume` calls that contradict each other, or an assumption that no value the strategy generates can meet (Z3, with the bounds of `st.integers`, `st.floats`, `st.just` and `st.sampled_from`). The property is never checked. | Fix the assumption or the strategy bounds. |
+| `WEAK_TEST_SUITE` | HIGH | `audit-tests --target` | The tests that import a target function kill fewer of its mutants than `--min-mks`. Names the first three survivors; the report has a diff for each. | Add assertions that fail for the surviving changes. |
 
 ### 6.5 The verdict and its failure reasons
 
@@ -3460,8 +3469,8 @@ Usage: custodes [OPTIONS] COMMAND [ARGS]...
 | `--version` | Show the Custodes version and exit (`custodes 0.1.0`). |
 | `--help` | Show the help and exit. |
 
-Commands: `audit`, `diff`, `disambiguate`, `bench`, `mcp`. Without a command, the help is
-printed and the exit code is 2.
+Commands: `audit`, `audit-tests`, `diff`, `disambiguate`, `bench`, `mcp`. Without a command,
+the help is printed and the exit code is 2.
 
 ### 7.2 `custodes audit PATH...`
 
@@ -3491,7 +3500,147 @@ $ custodes audit fee.py -o fee-report.json
 Custodes 0.1.0: PASSED; 1 function in 1 file; findings: 0 critical, 0 warning, 0 info; JSON report written to fee-report.json
 ```
 
-### 7.3 `custodes diff FILE_A FILE_B`
+### 7.3 `custodes audit-tests TESTS_PATH...`
+
+Audits a pytest or unittest test suite: do the tests check anything? The static checks read
+every test function (`test_*` functions and methods of `Test*` classes and `unittest.TestCase`
+subclasses) in the given files and directories (in a directory: `test_*.py` and `*_test.py`;
+hidden directories, `__pycache__`, `site-packages`, `node_modules` and virtual environments are
+skipped). Tests are collected as pytest collects them: only the last binding of a name counts (a
+later assignment or import hides a test), definitions inside module-level `if`, `try` and `with`
+blocks count, `__test__ = False` turns collection off (also as `TestX.__test__ = False` after
+the definition), a `Test*` class with `__init__` or `__new__` is skipped, and methods inherited
+from a base class in the same file are tests of the subclass too, unless the subclass binds the
+name to something else. Each test
+is named by its pytest node id, relative to the project root
+(`tests/test_cart.py::TestCart::test_add`). With `--target`, mutation testing follows: each function under `--target` that a test
+file imports and uses is changed one mutant at a time, and the test files that use it are run with
+pytest against each mutant. Walkthrough: [Manual 7.6](MANUAL.md#76-check-that-your-tests-can-catch-bugs).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--target <path>` | none: static checks only | The code under test, a file or a directory. |
+| `-f, --format <text\|terminal\|json\|sarif>` | sarif for an `--output` file ending in `.sarif`, json for one ending in `.json`, text otherwise | Output format (`text` is `terminal`). |
+| `-o, --output <file>` | stdout | Write the report to this file and print a one-line summary instead. |
+| `--min-mks <float>` | `0.85` (range 0.0 to 1.0) | Minimum mutation kill score per target function. |
+| `--no-mutation` | off | Run only the static checks, even with `--target`. |
+| `--fail-on <critical\|high\|warning>` | `high` | Least serious severity of a finding that fails the gate (CRITICAL always does). The `--min-mks` rule applies whatever it is: a `WEAK_TEST_SUITE` fails the gate under `--fail-on critical` too. |
+| `--max-mutants <int>` | `50` (at least 1) | Most mutants per target function. |
+| `-j, --jobs <int>` | `1` | Test runs at the same time. All runs use the project directory as their working directory, so with more than 1, tests that write files there (instead of in `tmp_path`) can disturb each other and change the result; tests that keep to their own temporary files give the same result for any value. |
+| `--python <str>` | this interpreter | The interpreter that runs the tests. It needs pytest (and your project's dependencies), not Custodes. |
+| `--test-timeout <float>` | `300` seconds (at least 1, finite) | Time limit of the run on the original code; each mutant run gets `max(10, 3 × that run + 5)` seconds, at most this. |
+| `--memory-mb <int>` | `4096` (at least 64) | Address-space limit of one test run, in MiB. |
+| `--timeout-ms <int>` | `5000` | Per-query Z3 timeout of the static checks. |
+| `--seed <int>` | `42` | Seed for Z3 and for Hypothesis (passed as `--hypothesis-seed`). |
+
+**Which files are targets.** Every `.py` file under `--target`, except test files (`test_*.py`,
+`*_test.py`), `conftest.py`, files under an audited test path that lies inside the target
+directory, and files in a directory named `tests` or `test` below it; so `custodes audit-tests .
+--target .` mutates the project's code, not its test helpers. A single `--target` file is always
+a target, whatever its name (`ab_test.py`).
+
+**How mutation testing maps tests to functions.** Only explicit imports count: `from shop.cart
+import total`, `import shop.cart` followed by `shop.cart.total(...)`, a class (its `__init__`;
+the methods the file or its `conftest.py` files name as attributes, so a fixture that builds the
+object counts; a property's setter or deleter where such an attribute is assigned or deleted),
+star imports, and re-exports through a package's `__init__.py`, also with `from .core import *`
+(up to five steps; for a single `--target` file the `__init__.py` files above it are read for
+this). Imports in a `conftest.py` above a test file count for that file. Relative imports in a
+test package (`from ..pricing import discount` in `src/shop/tests/`) count too, resolved as
+pytest imports the file. Every import of a name counts: two tests that import different `price`
+functions inside their bodies map to both. A name taken from a star import counts where the
+function or module that uses it does not bind that name itself (a parameter named `discount`
+is not the star-imported `discount`). A function no test file uses is listed as *unmapped*; if
+nothing is mapped, the gate fails.
+
+A target module may be imported under several names: `shop.pricing`, and through the
+directories above its packages, up to the project root (never through it), also longer ones
+(`app.shop.pricing`, or `acme.shop.pricing` in a namespace package `acme`). The report uses the
+name the tests import it under; for a module no test imports, the name relative to `--target`
+(through a directory without `__init__.py` inside a package: `shop.utils.money`). Paths are
+compared with symbolic links resolved. Three kinds of name are not used for mapping: a name two
+target files share (`utils` for `a/utils.py` and `b/utils.py`), a name that starts with a
+standard-library module (`inspect`), and a name whose first part a directory pytest puts on
+`sys.path` for the tests (the base directory of a test file, or of a `conftest.py` it loads)
+also defines as a different file (a `tests/helpers.py` beside a `src/helpers.py`: `import
+helpers` imports the test helper). A module left with no usable name gets a note, and its
+functions are listed as unmapped.
+
+**What it runs.** Without `--target` (or with `--no-mutation`), nothing: the static checks read
+the files with `ast` and query Z3. With `--target`, your test suite runs, as `pytest` would run
+it: with your permissions, environment, filesystem and network. Each run has a time limit, an
+address-space limit (`--memory-mb`) and a CPU limit, and is killed with the processes it started
+when it ends; it is not a security boundary ([SECURITY.md](../SECURITY.md)).
+
+**How each run works.** Custodes never writes to your files. A fresh interpreter runs pytest
+(`-x -q -p no:randomly`, then the test files that use the function), with `sys.path` as `python
+-m pytest` would set it, and watches which target files the run imports. Your own options,
+`addopts` and plugins are read as usual; after that, Custodes sets on pytest's parsed
+configuration, for the plugins that are loaded, only what keeps the run in one process and
+away from your files: no pytest-xdist workers (`-n`, `--dist`, `--tx`, `--looponfail`), no
+pytest-cov data, no `--pastebin` upload, and a private, empty pytest cache (so `--lf`, `--ff`,
+`--sw` select nothing from an earlier run, and nothing is written to your `.pytest_cache`).
+When the tests import the mutated file, under whatever name and however it is found
+(`sys.path`, an editable install, your own import hook, pytest's assertion rewriting through
+`python_files` or `register_assert_rewrite`), the mutant's text runs in its place, through a
+loader of the same kind (for pytest's rewriting, a plain one: an `assert` in the mutant fails
+with a plain message), under the file's own path (so `__file__`, tracebacks, line numbers and
+`inspect.getsource` show the mutant), with no bytecode read or written for it; every other module
+is imported as usual. Each run has its own temporary directory (`TMPDIR`) and pytest
+`--basetemp`, so your own `pytest-of-<user>` directories are left alone, and report, log and
+debug files that your pytest options ask for (`--junitxml`, `log_file`, `--debug`) are written
+into the run's directory, not your project. `PYTHONHASHSEED=0` and a fixed Hypothesis seed keep
+runs repeatable. The tests must first pass on the original code and import the function's file;
+if not, the function is *not tested* and the gate fails. A mutant is:
+
+- **killed** when a test fails on it, in a run that imported the mutated file;
+- **survived** when the tests pass and imported it;
+- **unknown** when the run times out (also when pytest-timeout stops a test), cannot collect the
+  tests (for example the mutant breaks an import; also with `--continue-on-collection-errors`),
+  crashes, fails before it imports the mutated file, or imports it through a loader that cannot
+  run a mutant's text (one that does not read source files), so the original code ran. Unknown is never counted as killed: the score is `killed / (killed + survived)`,
+  and the gate also fails when unknown mutants could bring it below the minimum.
+
+After the mutants, the tests run once more on the original code. If they no longer pass, they
+are not repeatable (they depend on files or other state that earlier runs left behind), so no
+failure is evidence about a mutant: the function is *not tested* and the gate fails. Ctrl-C
+(exit 130) or SIGTERM (exit 143) stops every run at once and removes their temporary
+directories. If Custodes itself is killed (SIGKILL), each run stops on its own as soon as it
+notices; its temporary directory may then stay behind.
+
+A test that starts its own subprocess runs the code from disk, not the mutant, so mutants of
+code that runs only there survive.
+
+**Suppressing a finding.** A comment `# custodes: ignore[NO_ASSERTIONS]` (several kinds:
+`ignore[KIND, KIND]`; every kind: `# custodes: ignore`) on the line of the finding, on the
+test's `def` or decorator lines, or on a comment line before the first statement of its body
+moves the finding to the *suppressed* list; for `TAUTOLOGICAL_ASSERTION`,
+`TRIVIAL_HYPOTHESIS_ASSUME` and `SOLVER_UNKNOWN`, any line of the statement counts. A kind
+that does not exist, an unclosed bracket, a space before the bracket (`# custodes: ignore
+[NO_ASSERTIONS]`) or other words (`# custodes: ignored`) suppress nothing. Suppressed findings
+are reported (in SARIF with an `inSource` suppression), but do not fail the gate.
+
+**The gate.** It fails on:
+
+1. a test file that could not be read or parsed (`UNSUPPORTED_SPEC`);
+2. any finding at least as serious as `--fail-on` (default HIGH; CRITICAL always);
+3. a static check that Z3 could not decide (`SOLVER_UNKNOWN`);
+4. with `--target`: no function mapped, no mapped function that could be mutated, a function
+   not tested (its tests fail, time out or do not import it on the original code, or are not
+   repeatable), a kill score below `--min-mks` (whatever `--fail-on` is), or unknown mutants
+   that could bring it below.
+
+Exit codes: 0 when the gate passes, 1 when it fails, 2 when no test file could be read, or on a
+usage or internal error, 130 on Ctrl-C and 143 on SIGTERM. A run that finds no test passes, with a warning on stderr; with
+`--target` it fails, because nothing was mutation-tested. The JSON report is the
+`AuditTestsReport` model plus the two verdict keys `passed` and `failure_reasons`;
+`custodes.reporting.models.AuditTestsReport.model_json_schema(mode="serialization")` is the JSON
+Schema of the model, without those two keys. The SARIF log uses the same rules as `custodes
+audit` (tagged `testing`), with mutation findings at the target function. Gate failures that are
+not findings (a function not tested, unknown mutants that could lower the score) have no SARIF
+result: they are in `runs[0].properties.custodes.failure_reasons`, next to `passed`.
+
+### 7.4 `custodes diff FILE_A FILE_B`
 
 Checks whether two specs are equivalent (Engine 3) and shows distinguishing witnesses. Spec B's
 parameters are matched with spec A's by position.
@@ -3505,7 +3654,7 @@ parameters are matched with spec A's by position.
 Exit codes: 0 when the specs are proved equivalent, 1 when they are inequivalent or the solver
 could not decide, 2 on errors (for example a file that does not exist).
 
-### 7.4 `custodes disambiguate --req TEXT --sig TEXT`
+### 7.5 `custodes disambiguate --req TEXT --sig TEXT`
 
 Generates candidate specs with an LLM, filters them (Engine 1) and clusters them (Engine 3). Needs
 the `[llm]` extra and credentials ([4.5](#45-disambiguate-an-english-requirement-with-an-llm)).
@@ -3523,7 +3672,7 @@ Exit codes: 0 when every valid candidate falls into one cluster, 1 when the cand
 or none is valid, 2 on errors (no `[llm]` extra, no credentials, an API error, an unknown model
 prefix). LLM sampling is not deterministic.
 
-### 7.5 `custodes bench`
+### 7.6 `custodes bench`
 
 Runs the RLVR benchmark: scores the gold specs, the traps, or LLM candidates
 ([4.6](#46-rlvr-a-reward-for-spec-writing-models)).
@@ -3542,19 +3691,19 @@ Exit codes without `--model`: 0 when every gold spec scores exactly 1.0 and (wit
 `--evaluate-traps`) every trap is caught, 1 otherwise. With `--model`: 0 once every task is
 scored. 2 on errors, including (after the report) a task that could not be generated or scored.
 
-### 7.6 `custodes mcp`
+### 7.7 `custodes mcp`
 
 Runs the MCP stdio server ([4.3](#43-an-ai-coding-agent-loop-in-claude-code-mcp)). It takes no
 options. Configure it in your agent as the command `custodes mcp`. It exits 2 when the server is
 not available in the installation.
 
-### 7.7 Exit codes
+### 7.8 Exit codes
 
-| Code | `audit` | `diff` | `disambiguate` | `bench` |
-|---|---|---|---|---|
-| 0 | gate passed | proved equivalent | one cluster | gold 1.0 and traps caught; with `--model`: all scored |
-| 1 | gate failed | inequivalent or undecided | disagreement or no valid candidate | a gold below 1.0 or a missed trap |
-| 2 | nothing loaded, usage or internal error | missing file, usage or internal error | LLM unavailable, usage or internal error | usage or internal error; with `--model`: a task not scored |
+| Code | `audit` | `audit-tests` | `diff` | `disambiguate` | `bench` |
+|---|---|---|---|---|---|
+| 0 | gate passed | gate passed | proved equivalent | one cluster | gold 1.0 and traps caught; with `--model`: all scored |
+| 1 | gate failed | gate failed | inequivalent or undecided | disagreement or no valid candidate | a gold below 1.0 or a missed trap |
+| 2 | nothing loaded, usage or internal error | no test file read, usage or internal error | missing file, usage or internal error | LLM unavailable, usage or internal error | usage or internal error; with `--model`: a task not scored |
 
 An unexpected exception prints its traceback, then an `error: internal error: ... this is a bug
 in Custodes, please report it with the traceback above` line, and exits 2. If the reader of
@@ -3563,7 +3712,7 @@ written: stdout was closed by its reader (broken pipe)` on stderr and exits 2. W
 into the same closed pipe (`2>&1 | head -1`), that line cannot be written, and the exit code is
 still 2.
 
-### 7.8 Configuration (`AuditConfig`)
+### 7.9 Configuration (`AuditConfig`)
 
 The command-line options set some fields of `custodes.config.AuditConfig`; the Python API
 accepts all of them. The object is immutable and validated.
@@ -3594,7 +3743,7 @@ above 0 and at most 3.1536e+07 (MAX_EXEC_TIMEOUT_S)`. A function that must run i
 its mutants cannot be classified, so the gate fails. A proof stays `VERIFIED_PROVEN`, with a
 `PROOF_UNCHECKED` note that gives the reason.
 
-### 7.9 Determinism
+### 7.10 Determinism
 
 - Z3 runs with a fixed seed (`--seed`, default 42) and a per-query time limit. Each query runs in
   a fresh Z3 context.
@@ -3612,7 +3761,7 @@ its mutants cannot be classified, so the gate fails. A proof stays `VERIFIED_PRO
   limits, so a slow function can time out on a heavily loaded machine, and in an audit a call
   that times out counts as a violation. LLM sampling is not deterministic.
 
-### 7.10 Environment variables
+### 7.11 Environment variables
 
 | Variable | Used by | Effect |
 |---|---|---|

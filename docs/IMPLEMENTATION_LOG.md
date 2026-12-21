@@ -52,6 +52,7 @@
 | F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | done | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
 | F-043 | User manual rewritten as a guide with runnable examples, including a chapter on AI coding agents; full reference split out | done | docs/MANUAL.md, docs/REFERENCE.md, docs/examples/, tests/manual_examples.py | tests/test_manual.py | 2026-12-20 |
 | F-044 | Test suite portable to the C locale (GitHub's runners): the reward test that relied on a 64 MB limit stopping the worker is split | done | tests/interpreter_footprint.py, tests/test_reward_unit.py, tests/test_sandbox.py | tests/test_reward_unit.py, tests/test_sandbox.py | 2026-12-20 |
+| F-045 | `custodes audit-tests`: static checks of test suites and mutation testing of the functions they import (expansion spec v0.2, milestone 1) | done | testaudit/, runtime/{pytest_runner,pytest_bootstrap,processes}.py, runtime/base.py, engines/mutants.py, reporting/, cli.py, api.py | tests/test_audit_tests_{static,mutation,cli}.py, tests/test_{sarif,terminal,manual}.py | 2026-12-20 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1101,3 +1102,50 @@
   repository is public now.
 - Known limits / follow-up: GitHub CI has not run on this change yet (the owner pushes), so
   the fix and the SARIF upload are unverified on GitHub itself.
+
+### F-045 `custodes audit-tests`: static checks and mutation testing of test suites  (status: done)
+- What: a new command and API that audit pytest/unittest suites (expansion spec v0.2, milestone 1).
+  Static checks read each test with `ast` and Z3 (no code runs): `NO_ASSERTIONS`,
+  `TAUTOLOGICAL_ASSERTION` (CRITICAL), `BROAD_EXCEPTION_SWALLOW`, `OVER_MOCKED_TEST`,
+  `TRIVIAL_HYPOTHESIS_ASSUME` (HIGH, a new severity). Tests are collected as pytest collects them
+  (last binding, `__test__`, module-level `if`/`try`/`with` blocks) and named by their node id
+  relative to the project root. With `--target`, mutation testing: functions are mapped to the
+  test files that explicitly import them (relative imports, every import of a name, and the
+  methods that a `conftest.py` fixture's object is used with), and those files run with pytest in
+  a fresh, resource-limited interpreter against each mutant. The run watches which target files
+  are imported (whatever the name, finder or loader) and runs the mutant's text under the mutated
+  file's own path, through a loader of the same class as the project's; nothing else is
+  shadowed, no file is written, and report/log/debug/cache/temporary files go to a private
+  directory. Plugins that would change how tests run (pytest-xdist, pytest-cov, pastebin) are
+  turned off on the parsed configuration, never by command-line flags. KILLED only when a test
+  fails in a run that imported the mutated file without collection errors; timeouts (also
+  pytest-timeout), collection errors, crashes, failures before the import and loaders that cannot
+  run a mutant are UNKNOWN, never kills; a control run after the mutants rejects tests that are
+  not repeatable. A kill score below `--min-mks` is `WEAK_TEST_SUITE` (HIGH). Ctrl-C and SIGTERM
+  stop every run and remove their files (exit 130/143); runs stop when Custodes is killed.
+- Where: `src/custodes/testaudit/` (discovery, assertions, logic, mocks, checks, mapping, mutation,
+  suite), `runtime/{pytest_runner,pytest_bootstrap,processes}.py`, the `SuiteRunner` port in
+  `runtime/base.py`, `engines/mutants.spliced_module_source`, `reporting/models.AuditTestsReport`,
+  terminal and SARIF rendering, `cli.py` (`audit-tests`, SIGTERM handling), `api.audit_tests`.
+- How to use: `custodes audit-tests tests --target src [-j 4] [-f json|sarif] [--fail-on critical]`.
+- Tests: tests/test_audit_tests_static.py (43), tests/test_audit_tests_mutation.py (60, plus
+  parametrized cases), tests/test_audit_tests_cli.py (11); fixture project
+  tests/fixtures/audit_tests; manual §7.6 examples (docs/examples/test_audit/) run by
+  tests/test_manual.py. Last run: Slurm job 9200240 (snapshot of this change, `LANG=C`): 3193 passed, 2 skipped on each of Python 3.11 to 3.15, coverage 92% on 3.11; `ruff check`, `ruff format` and `mypy --strict` clean; manual checker: 78 commands run, 58 files compared, 0 failures.
+- Review: two adversarial reviews. The first (44 findings over static checks, mutation, runner and
+  interfaces; 41 confirmed, 1 refuted, 2 plausible) and the second (28 confirmed: 8 runtime,
+  4 mutation, 8 static, 8 mapping) were fixed with a reproducing test for each code
+  defect first. One deviation from the second review: `except Exception: pass` with an `else`
+  that fails the test stays a HIGH `BROAD_EXCEPTION_SWALLOW` (it is `pytest.raises(Exception)`
+  written out and passes for any error), with a message that says so.
+- Decisions: ADR 0022.
+- Known limits / follow-up: `--changed-only`/`--base` are milestone 3 (not implemented). A survivor
+  may be an equivalent mutant. The granularity is the test file. A test that starts a subprocess
+  runs the code from disk. The private pytest cache uses `config._inicache` (a private pytest
+  attribute, pytest 7 to 9; a pytest without it stops the run with a usage error). In a mutant
+  served for pytest's assertion rewriting, an `assert` fails with a plain message. Output files
+  of plugins other than junitxml, log_file, html, json-report, report-log and debug are not
+  redirected. On SIGKILL of Custodes the runs stop, but a temporary directory may remain.
+  beartype and typeguard are covered by equivalent loaders and decorators in the tests, not by
+  the packages themselves. The static `SOLVER_UNKNOWN` branch has no test (no deterministic
+  query that Z3 leaves undecided). Linux is the only platform tested (milestone 2).

@@ -50,6 +50,7 @@ from custodes.errors import SpecParseError
 from custodes.ir.schema import FunctionUnit
 from custodes.reporting import sarif as sarif_module
 from custodes.reporting.models import (
+    TEST_AUDIT_KINDS,
     AuditReport,
     Finding,
     FindingKind,
@@ -67,6 +68,7 @@ from custodes.reporting.sarif import (
     RULE_TAGS,
     SARIF_SCHEMA_URI,
     SRCROOT_BASE_ID,
+    TEST_RULE_TAGS,
     home_page,
     information_uri,
     to_sarif,
@@ -693,7 +695,11 @@ def test_rule_names_descriptions_help_and_tags() -> None:
         for field in ("shortDescription", "fullDescription", "help"):
             assert rule[field]["text"].strip(), (rule_id, field)
         assert rule["shortDescription"]["text"] != rule["fullDescription"]["text"]
-        assert rule["properties"]["tags"] == list(RULE_TAGS) == ["custodes", "specification"]
+        # Rules of ``custodes audit-tests`` findings are about tests, the rest about specs.
+        expected_tags = TEST_RULE_TAGS if FindingKind(rule_id) in TEST_AUDIT_KINDS else RULE_TAGS
+        assert rule["properties"]["tags"] == list(expected_tags)
+    assert list(RULE_TAGS) == ["custodes", "specification"]
+    assert list(TEST_RULE_TAGS) == ["custodes", "testing"]
     texts = [rule["shortDescription"]["text"] for rule in by_id.values()]
     assert len(set(texts)) == len(texts)
 

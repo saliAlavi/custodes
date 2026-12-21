@@ -17,21 +17,27 @@ interfaces      cli.py · mcp_server.py · reporting/terminal.py · reporting/sa
    │                     (parse arguments, render output; no analysis logic)
    ▼
 application     api.py (audit/diff/verify/score use cases) · bench/runner.py · bench/reward.py
+   │            testaudit/suite.py · testaudit/mutation.py (the audit-tests use case)
    │                     (compose engines, build reports)
    ▼
 domain          ir/ (schema, parser, evaluator, z3_encoder) · engines/ · solver.py
+                testaudit/ (discovery, assertions, logic, mocks, checks, mapping)
                 reporting/models.py · config.py · errors.py
    ▲                     (pure logic; Z3 is used as a math library)
    │ ports (Protocols): adapters.base.SpecAdapter · runtime.base.FunctionExecutor
+   │                    runtime.base.SuiteRunner
 infrastructure  adapters/python_adapter.py · adapters/smtlib_adapter.py
                 runtime/sandbox.py + runtime/worker.py · llm/generator.py
+                runtime/pytest_runner.py + runtime/pytest_bootstrap.py · runtime/processes.py
 ```
 
 Rules: dependencies point downward/inward only; `custodes/__init__.py` and
 `contracts.py` import nothing heavy (no `z3`), because user modules import them
 at runtime and the sandbox worker must start fast.  Engines receive a
 `FunctionExecutor` as an argument; only `api.py`, `bench/` and tests construct
-`SubprocessExecutor` (composition roots).
+`SubprocessExecutor` (composition roots).  Likewise `testaudit/` receives a `SuiteRunner`;
+only `api.audit_tests` and tests construct `PytestRunner`.  Nothing in `testaudit/` imports
+or runs the user's code itself.
 
 ## 2. Module map
 
@@ -51,25 +57,36 @@ at runtime and the sandbox worker must start fast.  Engines receive a
 | `engines/_common.py` | Private helpers shared by the engines (witness sizes, message wording, the `FLOAT_ABSTRACTION` text, sort tests); decides no verdict. |
 | `engines/vacuity.py` | Engine 1: vacuity, consistency, tautology, redundancy, under-specification, partiality. |
 | `engines/sampling.py` | Boundary + Z3-guided + seeded pseudo-random generation of valid inputs (ADR 0014). |
-| `engines/mutants.py` | Deterministic AST mutant generation. |
+| `engines/mutants.py` | Deterministic AST mutant generation; `spliced_module_source` puts a mutant into the module's own text (comments and line numbers kept). |
 | `engines/mutation.py` | Engine 2: symbolic/dynamic mutant classification and MKS. |
 | `engines/equivalence.py` | Engine 3: pairwise spec diff, clustering, disambiguation questions. |
 | `engines/verifier.py` | Engine 4: symbolic proof (cross-checked by execution) or dynamic bounded check of an implementation. |
-| `runtime/base.py` | `FunctionExecutor` port and `ExecutionJob`/`ExecOutcome` models. |
+| `runtime/base.py` | `FunctionExecutor` port and `ExecutionJob`/`ExecOutcome` models; `SuiteRunner` port and `ServedModule`/`SuiteRunJob`/`SuiteRunOutcome` models (ADR 0022). |
 | `runtime/sandbox.py` | `SubprocessExecutor`: runs functions in a resource-limited worker process. |
 | `runtime/worker.py` | The worker process entry point (`python -m custodes.runtime.worker`); imports each job's module with `importlib` as `__custodes_target__`. |
+| `runtime/processes.py` | Process-group helpers shared by the sandbox and the pytest runner: `wait_for_exit`, `kill_marked_processes` (environment-token scan), `signal_name`. |
+| `runtime/pytest_runner.py` | `PytestRunner`: runs pytest on test files in fresh, resource-limited interpreter processes, watching which target files they import and running a mutant's text in place of its file. |
+| `runtime/pytest_bootstrap.py` | The script those processes run (standard library and pytest only): watches the target files' imports and serves a mutant from memory under its original path, runs pytest, writes a result file. |
+| `testaudit/discovery.py` | Which functions of a test file are tests (pytest's default rules, from the AST); import tables; test-file discovery and PEP 263 reading. |
+| `testaudit/assertions.py` | Reachable statements of a test and what counts as an assertion (`assert`, `raise`, `pytest.raises`, `self.assert*`, mock `assert_*`, checker calls, helpers, also imported from the project's files). |
+| `testaudit/logic.py` | Z3 translation of pure assertion expressions: always-true checks (`all values` / `numbers` tiers) and contradictory assumptions. |
+| `testaudit/mocks.py` | Which values of a test come from mocks and which calls run production code (`MockAnalyser`). |
+| `testaudit/checks.py` | The five static checks of one test file, as findings, with `# custodes: ignore[...]` suppression. |
+| `testaudit/mapping.py` | Target modules under `--target` and the explicit imports that map test files to target functions. |
+| `testaudit/mutation.py` | Mutation testing of the mapped functions (baseline, mutants, control run, KILLED/SURVIVED/UNKNOWN, MKS, `WEAK_TEST_SUITE`). |
+| `testaudit/suite.py` | The `audit-tests` use case: discovery, static checks, mapping and mutation testing into an `AuditTestsReport`. |
 | `adapters/base.py` | `SpecAdapter` protocol and the suffix → adapter registry. |
 | `adapters/python_adapter.py` | Static extraction of `FunctionUnit`s from Python source (decorators/docstrings); a contract it does not audit is a load error. |
 | `adapters/smtlib_adapter.py` | Import of SMT-LIB2 spec files in Custodes' convention (other tools' VCs need translating; ADR 0015 §9). |
-| `api.py` | Application use cases: `audit_*`, `diff_*`, `verify_*`, `score_*`. |
+| `api.py` | Application use cases: `audit_*` (including `audit_tests`), `diff_*`, `verify_*`, `score_*`. |
 | `bench/schema.py` | Benchmark task, trap and `RewardBreakdown` models. |
 | `bench/reward.py` | Deterministic RLVR reward (with a Python cross-check when floats or reference timeouts are involved, and a dispute search for float tasks). |
 | `bench/runner.py` | Benchmark execution and metric aggregation. |
 | `llm/generator.py` | Optional multi-sample spec generation (Anthropic/OpenAI). |
-| `reporting/models.py` | All result/report models (`Finding`, `Witness`, engine reports, `AuditReport`), the CI verdict (`AuditReport.failure_reasons` / `passed`, ADR 0009) and the message helpers `score_texts`, `agree`, `counted`. |
+| `reporting/models.py` | All result/report models (`Finding`, `Witness`, engine reports, `AuditReport`, `AuditTestsReport`), the CI verdicts (`AuditReport.failure_reasons` / `passed`, ADR 0009) and the message helpers `score_texts`, `agree`, `counted`. |
 | `reporting/terminal.py` | Rich terminal rendering; the CLI consoles escape terminal control characters (`escape_controls`). |
 | `reporting/sarif.py` | SARIF 2.1.0 export. |
-| `cli.py` | Typer CLI (`custodes audit|diff|disambiguate|bench|mcp`). |
+| `cli.py` | Typer CLI (`custodes audit|audit-tests|diff|disambiguate|bench|mcp`). |
 | `mcp_server.py` | MCP stdio server exposing four tools (ADR 0006, ADR 0015). |
 
 ## 3. Shared semantics (all modules MUST agree)
@@ -1199,11 +1216,15 @@ def escape_controls(text: str) -> str
 def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str, JsonValue]
     # SARIF 2.1.0: one run, tool.driver {name "Custodes", version, informationUri (only when
     # the installed package declares a home page: information_uri()/home_page(), ADR 0013 §9),
-    # rules: exactly one per FindingKind, 19 in all (id = kind value, shortDescription, help,
+    # rules: exactly one per FindingKind, 25 in all, for both commands (id = kind value,
+    # shortDescription, help, tags ["custodes", "specification"], or ["custodes", "testing"]
+    # for TEST_AUDIT_KINDS;
     # defaultConfiguration.level from the kind's typical severity: PROOF_CONTRADICTED
     # "warning", PROOF_UNCHECKED "note"); load errors are results under UNSUPPORTED_SPEC,
     # their kind (ADR 0015 §8)},
-    # one result per finding: ruleId, level (critical→error, warning→warning, info→note),
+    # one result per finding: ruleId, level (critical→error, high→error, warning→warning,
+    # info→note); for an AuditTestsReport: load errors, static findings, mutation findings,
+    # then suppressed findings with "suppressions": [{"kind": "inSource"}];
     # message.text (+ witness), locations[physicalLocation.artifactLocation.uri relative to
     # base_path with uriBaseId "%SRCROOT%", region.startLine ≥ 1], partialFingerprints.
     # Validates against tests/fixtures/sarif/sarif-schema-2.1.0.json.
@@ -1223,7 +1244,8 @@ def generator_for(model: str, *, api_key: str | None = None) -> SpecGenerator
     # "high" (omitted for models that reject it), no sampling parameters; fallbacks="default"
     # with beta server-side-fallback-2026-07-01 only for SERVER_SIDE_FALLBACK_PREFIXES.
     # OpenAI: Responses API, strict JSON-schema output, store=False.
-# cli.py — Typer app `custodes` (audit | diff | disambiguate | bench | mcp), SPECS.md §8.1.
+# cli.py — Typer app `custodes` (audit | audit-tests | diff | disambiguate | bench | mcp), SPECS.md
+#   §8.1; audit-tests: ADR 0022 and §4.9 below.
 #   Top-level --help: "... Exit codes: 0 passed; 1 the gate failed (diff: the specs are not
 #   proved equivalent); 2 usage, load or internal error.  See each command's --help."
 #   Exit codes (ADR 0013 §1): 0 = passed, 1 = the gate failed (AuditReport.passed False,
@@ -1297,6 +1319,153 @@ def check_cancelled() -> None        # raises errors.OperationCancelled (a BaseE
 # more before a use case returns: a cancelled operation never returns a result (ADR 0016 §1).
 ```
 
+### 4.9 `custodes audit-tests` (`testaudit/`, ADR 0022)
+
+```python
+# api.py
+def audit_tests(paths: Sequence[str | Path], *, target: str | Path | None = None,
+                mutation: bool = True, config: AuditConfig = DEFAULT_CONFIG,
+                max_mutants: int | None = None,   # None: config.max_mutants
+                fail_on: Severity = DEFAULT_FAIL_ON,   # HIGH
+                python: str | None = None, jobs: int = 1, test_timeout_s: float = 300.0,
+                memory_mb: int = 4096, project_root: str | Path | None = None,
+                runner: SuiteRunner | None = None) -> AuditTestsReport
+    # min_mks = config.min_mks; Hypothesis seed = config.random_seed; checks cancellation
+    # before returning.
+
+# testaudit/suite.py
+@dataclass(frozen=True) class SuiteAuditRequest: paths; target=None; mutation=True;
+    config=AuditConfig(); options=MutationOptions(); fail_on=HIGH; project_root=None
+def project_root(paths) -> Path      # nearest directory with pyproject.toml, setup.cfg,
+                                     # setup.py, pytest.ini or tox.ini; else the cwd
+def audit_test_suite(request, runner_factory: Callable[[], SuiteRunner] | None)
+    -> AuditTestsReport
+    # files: discovery.python_files (test_*.py, *_test.py; hidden/__pycache__/site-packages/
+    # node_modules/venv dirs skipped), sorted; unreadable/unparsable → CRITICAL
+    # UNSUPPORTED_SPEC load error (function "<file>").  runner_factory is called only when
+    # mutation testing runs.
+
+# testaudit/checks.py
+def audit_test_file(path: str, source: str, config: AuditConfig) -> FileAudit
+    # FileAudit(parsed, tests, findings, suppressed); SyntaxError for a file that does not
+    # parse.  Checks: NO_ASSERTIONS (CRITICAL), TAUTOLOGICAL_ASSERTION (CRITICAL; WARNING in a
+    # test whose name or docstring mentions NaN or equality), BROAD_EXCEPTION_SWALLOW,
+    # OVER_MOCKED_TEST (HIGH "proven" / WARNING "heuristic"), TRIVIAL_HYPOTHESIS_ASSUME (HIGH).
+    # A Z3 query that ends UNKNOWN is a SOLVER_UNKNOWN finding (UNDECIDED_TEST_CHECK_KIND),
+    # never "no finding".  SUPPRESSION_PATTERN: "# custodes: ignore[KIND, ...]" on the
+    # finding's line, a decorator line, the def line(s) or a comment line before the body.
+
+# testaudit/logic.py — tiers: ALL_VALUES ("all values": every Python value) and NUMBERS
+# ("numbers": ints and floats other than NaN).
+def always_true(expression, config, *, known=None, shadowed=frozenset()) -> Decision
+def contradictory(expressions, config, *, known=None, shadowed=frozenset()) -> Decision
+    # Decision("proved", tier) | "not_proved" | "undecided" (a query that could have proved
+    # it ended UNKNOWN).  known: Hypothesis-strategy bounds; shadowed: rebound builtins.
+# Only pure expressions (no calls except len/isinstance/bool, no attribute access with side
+# effects) are translated; anything else is "not proved", so no finding is invented.
+
+# testaudit/mapping.py
+def read_targets(target: Path, *, test_paths, test_directories, project_root=None)
+    -> Targets
+    # Targets(modules, by_name, resolvable, problems, ambiguous); .targets (without the
+    # resolution-only __init__.py files read above a single-file or subpackage target),
+    # .at(path).  Excluded from a directory target: test files, conftest.py, files under a
+    # test path strictly inside the target dir, files in tests/ or test/ dirs below it (a
+    # single target file is always read).  TargetModule.names: package name, then longer
+    # names through each directory up to, not including, the project root (realpaths);
+    # .name = relative to the target until map_tests renames it to the name the tests use;
+    # .longest resolves relative imports.  Not used for mapping (notes in `ambiguous`): a
+    # name two files claim; a name whose first part is in sys.stdlib_module_names; a name
+    # whose first part a sys.path directory of the tests (pytest's basedir, the first dir
+    # upward without __init__.py, of each test directory and of each conftest.py between it
+    # and the project root) defines as a different file.  `resolvable` (every name one
+    # module claims) follows re-exports between targets.  Methods are keyed `name`,
+    # `name.setter`, `name.deleter` (TargetFunction.role).
+def map_tests(test_files, targets, *, project_root, read_conftest) -> SuiteMapping
+    # SuiteMapping(mapped: list[MappedFunction(function, test_files)], unmapped: list[str]).
+    # Explicit imports only: from-imports, `import m` + `m.f`, classes (__init__; methods the
+    # file or its conftest.py files read as attributes; property setters/deleters where such
+    # an attribute is stored/deleted), star imports (a name the enclosing scope binds is not
+    # one), re-exports (also `from .x import *`) up to MAX_REEXPORT_DEPTH = 5, conftest.py
+    # imports above a test file.  ImportTable.of(tree, package=package_of(path)) resolves
+    # relative imports; ImportTable.resolve_all gives every import of a name.  Granularity:
+    # the test file.
+
+# testaudit/mutation.py
+@dataclass(frozen=True) class MutationOptions: min_mks=0.85; max_mutants=50;
+    test_timeout_s=300.0; mutant_timeout_floor_s=10.0
+def run_mutation_testing(mapped, targets, runner, *, project_root, options, display)
+    -> MutationResult(functions: list[TargetFunctionMutation], not_mutated: list[str])
+    # Per distinct test-file set, one baseline run on the original code: it must pass and
+    # import the function's file, else the functions are not tested (gate fails).  Mutants:
+    # engines.mutants.generate_mutants (return family only for int/float/bool annotations;
+    # async functions not mutated), spliced with spliced_module_source(..., line=def line).
+    # Mutant timeout = min(test_timeout_s, max(floor, 3 × baseline + 5)).  passed + file
+    # imported → SURVIVED; failed (a test failed, no collection error) + file imported →
+    # KILLED (killed_by = first failing node id); timeout, error, no_tests, or a run that
+    # never imported the mutated file → UNKNOWN with a reason, never KILLED.  After all
+    # mutants, a control run of each baseline: if it no longer passes, the tests are not
+    # repeatable and the function is not tested.
+    # MKS = killed / (killed + survived); mks_lower_bound adds unknown to the denominator.
+    # MKS < min_mks → HIGH WEAK_TEST_SUITE at the function (details: mks, survived).
+    # A served file the run imported through a loader it could not replace
+    # (outcome.unserved) → UNKNOWN.  MutationOptions rejects min_mks outside [0, 1] or NaN,
+    # max_mutants < 1, time limits that are not positive and finite.
+
+# runtime/base.py
+SuiteStatus = Literal["passed", "failed", "no_tests", "timeout", "error"]
+class ServedModule(BaseModel): path: str; source: str | None = None   # a watched file
+class SuiteRunJob(BaseModel):  test_files: list[str] (min 1); cwd: str;
+                               served: list[ServedModule]; timeout_s: float (> 0)
+class SuiteRunOutcome(BaseModel): status; exit_code: int | None; failed: list[str];
+                               passed: int; skipped: int;
+                               imported: list[str]   # paths of served files imported
+                               unserved: dict[str, str]   # path → loader class it kept
+                               detail: str | None; duration_s: float
+class SuiteRunner(Protocol):
+    python: str
+    def run(self, jobs: Sequence[SuiteRunJob]) -> list[SuiteRunOutcome]   # job order
+
+# runtime/pytest_runner.py
+class PytestRunner:   # implements SuiteRunner
+    def __init__(self, *, python=None, jobs=1, memory_mb=4096, hypothesis_seed=0) -> None
+    def run(self, jobs) -> list[SuiteRunOutcome]
+    # ExecutionError when the interpreter cannot start; OperationCancelled when cancelled;
+    # KeyboardInterrupt / a cancelled outer token cancels the batch's own token, which kills
+    # the running processes and drops the queued jobs (the caller waits in 0.2 s slices so
+    # a signal handed to a worker thread is seen).  A relative `python` with a separator is
+    # made absolute; a bare name is looked up on PATH.
+    # Each job: a fresh `python <bootstrap> <job file>` process in its own session (not
+    # `-I`: the project's sys.path and site-packages apply; the bootstrap is copied to a
+    # temporary directory), env = parent's + PYTHONHASHSEED=0,
+    # PYTHONDONTWRITEBYTECODE=1, a per-run HYPOTHESIS_STORAGE_DIRECTORY, TMPDIR/TEMP/TMP and
+    # RUN_TOKEN_ENV; --basetemp, report/log/debug outputs and the pytest cache in the run's
+    # directory; the read end of a pipe (pass_fds) whose EOF tells the run that Custodes
+    # died; rlimits AS = memory_mb, CPU = (timeout + 30 s) × cpu_count; killed (process
+    # group, then the token scan) at the timeout.  pytest exit 0 → passed, 1 → failed, 5 →
+    # no_tests, else error; any collection error → error; a pytest-timeout failure →
+    # timeout.  cli.main turns SIGTERM into the same unwinding as Ctrl-C (exit 143).
+
+# runtime/pytest_bootstrap.py (standard library and pytest only; never imports custodes)
+#   ServingFinder (first on sys.meta_path, kept first by FrontPinned when pytest inserts
+#   its assertion rewriter at 0): for a name whose last part is a served file's stem, asks
+#   the finders after it (re-entrancy guarded) where the name resolves; only if the spec's
+#   origin is a served file (realpath) does it record the import and, for a mutant, swap
+#   in mutant_loader(spec): MutantLoader (a SourceFileLoader: __file__ = the original path,
+#   the mutant's text encoded as its coding cookie says, its bytecode never read or
+#   written, linecache filled with the mutant, other files such as package data read as
+#   usual) for a plain loader or pytest's rewriter, a subclass of (MutantLoader, the
+#   loader's class) for another SourceFileLoader subclass, else the original spec and an
+#   `unserved` entry.  Nothing else is touched.  pytest arguments: -x -q -p no:randomly
+#   --basetemp=<run dir>, then the test files.  run_control's hookwrappers (pytest-cov's
+#   early namespace; pytest_cmdline_parse, trylast) set on the parsed config, for the
+#   plugins loaded: --junitxml/log_file/--html/--json-report-file/--report-log/--debug into
+#   the run's directory, pastebin off, xdist single-process, no_cov, hypothesis_seed, and
+#   cache_dir through config._inicache (a UsageError when that is not a dict).  Writes a JSON
+#   result (exit_code, failed, passed, skipped, imported, unserved, timed_out,
+#   collection_errors) and exits with pytest's status.
+```
+
 ## 5. Data flow (`custodes audit file.py`)
 
 ```
@@ -1309,6 +1478,18 @@ cli.audit → api.audit_paths → adapters.base.load_path(file) → AdapterResul
    → reporting.terminal | JSON (model_dump_json) | reporting.sarif → exit code (AuditReport.passed)
 ```
 
+`custodes audit-tests tests --target src`:
+
+```
+cli.audit_tests → api.audit_tests → testaudit.suite.audit_test_suite(request, PytestRunner)
+   for each test file:  checks.audit_test_file → findings, suppressed
+   with --target:       mapping.read_targets(src) + mapping.map_tests(test files)
+                        mutation.run_mutation_testing(mapped, runner):
+                            baseline run per test-file set → mutants → runner.run(jobs)
+   → AuditTestsReport (failure_reasons / passed, fail_on)
+   → reporting.terminal.render_test_audit | JSON | reporting.sarif → exit code
+```
+
 ## 6. Extension points
 
 * **New spec language**: implement `SpecAdapter` in `adapters/<lang>_adapter.py`
@@ -1316,7 +1497,13 @@ cli.audit → api.audit_paths → adapters.base.load_path(file) → AdapterResul
 * **New mutation operator**: add a `MutationOperator` member and a generator
   function to the operator table in `engines/mutants.py`.
 * **New finding kind**: add a `FindingKind` member; SARIF rules are generated
-  from the enum, so the exporter needs no change.
+  from the enum, so the exporter needs no change.  For a test-audit kind, also add it to
+  `TEST_AUDIT_KINDS` (SARIF tag `testing`, terminal severity order).
+* **New static test check**: add a method that yields findings to `_TestChecker` in
+  `testaudit/checks.py` and call it in `_TestChecker.run` (suppression and the gate apply
+  automatically).
+* **Another test runner** (e.g. a remote one): implement `runtime.base.SuiteRunner` and pass
+  it to `api.audit_tests(runner=...)`.
 * **New LLM provider**: add a provider class to `llm/generator.py`'s provider table.
 * **New benchmark suite**: drop a `<suite>.jsonl` into `bench/datasets/`.
 

@@ -116,9 +116,10 @@ undecided on a much slower machine; [section 10](#10-common-problems) shows what
 | Can a clause crash, or add nothing? | A clause fails on an empty list, or only repeats another clause. | [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) |
 | Do two contracts mean the same? | An old and a new version disagree on an edge case that nobody noticed. | [5.1](#51-did-the-meaning-change-compare-two-specs) |
 | Where is a requirement ambiguous? | Everyone codes a different reading of the same sentence. | [5.2](#52-find-the-ambiguity-in-a-requirement) |
+| Would the tests notice a bug? | A test with no assertion, or one that passes whatever the code returns, stays green while the code is wrong. | [7.6](#76-check-that-your-tests-can-catch-bugs) |
 
 You can run these checks in four ways:
-- from the command line (`custodes audit`, `custodes diff`);
+- from the command line (`custodes audit`, `custodes diff`, `custodes audit-tests`);
 - in CI, with the problems marked on the pull request ([7.1](#71-block-weak-contracts-in-ci));
 - from an AI coding agent ([6.3](#63-the-agents-loop-audit-fix-repeat));
 - from your own Python code ([7.3](#73-use-custodes-from-python)).
@@ -1408,7 +1409,7 @@ Good to know:
 > where they do not.
 
 Details: [Reference 4.4](REFERENCE.md#44-detect-intent-drift-between-two-specs) and
-[7.3](REFERENCE.md#73-custodes-diff-file_a-file_b).
+[7.4](REFERENCE.md#74-custodes-diff-file_a-file_b).
 
 ### 5.2 Find the ambiguity in a requirement
 
@@ -1553,7 +1554,7 @@ simulated model responses only; it has not been run against the live Anthropic o
 > requirement is ambiguous, and Custodes tells you the exact questions to ask.
 
 Details: [Reference 4.5](REFERENCE.md#45-disambiguate-an-english-requirement-with-an-llm) and
-[7.4](REFERENCE.md#74-custodes-disambiguate---req-text---sig-text).
+[7.5](REFERENCE.md#75-custodes-disambiguate---req-text---sig-text).
 
 ## 6. Custodes with AI coding agents
 
@@ -1821,7 +1822,7 @@ next_steps: 0
 > left to fix.
 
 Details: [Reference 4.3](REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp) and
-[Reference 7.6](REFERENCE.md#76-custodes-mcp).
+[Reference 7.7](REFERENCE.md#77-custodes-mcp).
 
 ### 6.4 Working with Claude: what to ask, and how to check the result
 
@@ -2336,7 +2337,8 @@ The same checks fit wherever you work:
 - in your test suite;
 - from your own Python code;
 - on SMT-LIB2 specs;
-- in machine-learning experiments.
+- in machine-learning experiments;
+- on the tests themselves.
 
 Each section shows the setup and one real run.
 
@@ -2911,7 +2913,238 @@ scored (its mean then counts as 0, so the run is not a valid measurement).
 > reward gives full marks only to a spec proved to mean what the gold spec means.
 
 Details: [Reference 4.6](REFERENCE.md#46-rlvr-a-reward-for-spec-writing-models) and
-[Reference 7.5](REFERENCE.md#75-custodes-bench).
+[Reference 7.6](REFERENCE.md#76-custodes-bench).
+
+### 7.6 Check that your tests can catch bugs
+
+**The situation.** You asked an AI agent to write tests for `apply_discount`, and it did: three
+tests, all green. A green test is worth something only if it would turn red when the code is
+wrong. A test with no assertion, an assertion that cannot fail, or a `try`/`except` that
+swallows every error passes whatever the code does, and agents write such tests often, because
+they make the suite pass. `custodes audit-tests` checks tests the way `custodes audit` checks
+contracts. It reads each test for these problems; and with `--target`, it changes your code on
+purpose, one small bug at a time (each changed copy is a *mutant*), and runs your tests to see
+whether they notice.
+
+**Try it.** The function takes a price in cents and a percentage:
+
+<!-- file: docs/examples/test_audit/1_agent_tests/pricing.py -->
+```python
+def apply_discount(price: int, percent: int) -> int:
+    """The price in cents after ``percent`` per cent off."""
+    if percent < 0 or percent > 100:
+        raise ValueError("percent must be between 0 and 100")
+    return price * (100 - percent) // 100
+```
+
+The agent's tests:
+
+<!-- file: docs/examples/test_audit/1_agent_tests/test_pricing.py -->
+```python
+from pricing import apply_discount
+
+
+def test_discount_runs():
+    apply_discount(1000, 10)
+
+
+def test_a_bad_percent_is_handled():
+    try:
+        apply_discount(1000, 150)
+    except Exception:
+        pass
+
+
+def test_the_discount_lowers_the_price():
+    assert apply_discount(1000, 10) <= 1000
+```
+
+pytest is happy with them, Custodes is not:
+
+<!-- cwd: docs/examples/test_audit/1_agent_tests -->
+```console
+$ python -m pytest -q test_pricing.py
+...                                                                      [100%]
+...
+$ custodes audit-tests test_pricing.py
+Custodes 0.1.0 audit-tests: 3 tests in 1 file
+
+Findings (2 critical, 1 high, 0 warning, 0 info)
+    CRITICAL (2)
+        CRITICAL  NO_ASSERTIONS  in `test_pricing.py::test_discount_runs`
+            `test_discount_runs` has no assertion, so it passes whatever the
+            code under test returns. Assert on the result (`assert result ==
+            expected`), or use `pytest.raises` for an error you expect.
+            location: test_pricing.py:4
+        CRITICAL  NO_ASSERTIONS  in
+        `test_pricing.py::test_a_bad_percent_is_handled`
+            `test_a_bad_percent_is_handled` has no assertion, so it passes
+            whatever the code under test returns. Assert on the result (`assert
+            result == expected`), or use `pytest.raises` for an error you
+            expect.
+            location: test_pricing.py:8
+    HIGH (1)
+        HIGH  BROAD_EXCEPTION_SWALLOW  in
+        `test_pricing.py::test_a_bad_percent_is_handled`
+            `except Exception:` with a body that only passes hides every error
+            raised in the `try` block, including a TypeError from a typo or a
+            wrong argument, so the test passes whatever happens. Let errors
+            propagate, or catch only the exception you expect and assert on it.
+            clause: `except Exception:`
+            location: test_pricing.py:11
+
+Mutation testing: not run: no --target was given, so only the static checks ran
+
+Verdict: FAILED
+...
+$ echo $?
+1
+```
+
+**What the output tells you.** The first test only calls the function. The second would pass
+even if `apply_discount(1000, 150)` returned a negative price, because nothing checks the result,
+and the `except Exception: pass` would also hide a typo in the test itself. These are *static*
+checks: Custodes reads the tests without running them, and proves with Z3 when an assertion can
+never fail (such as `assert len(items) >= 0`). The third test looks fine to a reader. Whether it
+is strong enough is a question only running it can answer.
+
+**Fix it, then test the tests.** The agent fixes the first two tests and keeps the third:
+
+<!-- excerpt: docs/examples/test_audit/2_real_asserts/test_pricing.py -->
+```python
+def test_ten_percent_off():
+    assert apply_discount(1000, 10) == 900
+
+
+def test_a_percent_over_100_is_refused():
+    with pytest.raises(ValueError, match="between 0 and 100"):
+        apply_discount(1000, 150)
+```
+
+The static checks now pass. `--target pricing.py` adds mutation testing: Custodes changes
+`apply_discount` in 23 small ways, one at a time, and runs the tests that import it against
+each change. Your files are never modified; each mutant is served to a fresh Python process
+from memory.
+
+<!-- cwd: docs/examples/test_audit/2_real_asserts -->
+```console
+$ custodes audit-tests test_pricing.py --target pricing.py
+Custodes 0.1.0 audit-tests: 3 tests in 1 file
+
+Findings (0 critical, 1 high, 0 warning, 0 info)
+    HIGH (1)
+        HIGH  WEAK_TEST_SUITE  in `pricing.apply_discount`
+            The tests in `test_pricing.py` still pass after 6 changes to
+            `pricing.apply_discount` (line 3: `percent < 0` -> `percent <= 0`;
+            line 3: `percent < 0` -> `percent < 1`; line 3: `percent < 0` ->
+            `percent < -1`; and 3 more): they kill 17 of 23 mutants, a score of
+            0.74 (minimum 0.85). Add assertions that would fail for these
+            changes. A survivor can also be an equivalent mutant (one that
+            behaves exactly like the original).
+            location: pricing.py:1
+
+Mutation testing of `pricing.py` (1 function)
+...
+    pricing.apply_discount  pricing.py:1
+        tests: test_pricing.py
+        score: 0.74 (17 killed, 6 survived, 0 unknown of 23 mutants) is below
+        the minimum 0.85
+        Surviving mutants (5 of 6)
+            M003 [relational] line 3: `percent < 0` -> `percent <= 0`
+                --- pricing.py
+                +++ pricing.py (mutant)
+                @@ -2,3 +2,3 @@
+                     """The price in cents after ``percent`` per cent off."""
+                -    if percent < 0 or percent > 100:
+                +    if percent <= 0 or percent > 100:
+                         raise ValueError("percent must be between 0 and 100")
+...
+            M008 [relational] line 3: `percent > 100` -> `percent >= 100`
+                --- pricing.py
+                +++ pricing.py (mutant)
+                @@ -2,3 +2,3 @@
+                     """The price in cents after ``percent`` per cent off."""
+                -    if percent < 0 or percent > 100:
+                +    if percent < 0 or percent >= 100:
+                         raise ValueError("percent must be between 0 and 100")
+...
+Verdict: FAILED
+    - `pricing.apply_discount`: mutation kill score 0.74 is below the minimum
+      0.85
+```
+
+(The line after the heading names the Python interpreter that ran the tests.)
+
+**What the output tells you.** Each surviving mutant is a bug that your tests would let through.
+All six are at the edges of the range: with `percent <= 0`, a 0% discount raises an error, and
+with `percent >= 100`, a 100% discount does, yet every test still passes, because no test tries
+0, 100, or a negative percent. Add those cases, and one where the rounding matters:
+
+<!-- file: docs/examples/test_audit/3_boundaries/test_pricing.py -->
+```python
+import pytest
+
+from pricing import apply_discount
+
+
+@pytest.mark.parametrize(
+    ("price", "percent", "expected"),
+    [(1000, 10, 900), (999, 10, 899), (1000, 0, 1000), (1000, 100, 0)],
+)
+def test_the_discounted_price(price, percent, expected):
+    assert apply_discount(price, percent) == expected
+
+
+@pytest.mark.parametrize("percent", [-1, 101])
+def test_a_percent_outside_0_to_100_is_refused(percent):
+    with pytest.raises(ValueError, match="between 0 and 100"):
+        apply_discount(1000, percent)
+```
+
+<!-- cwd: docs/examples/test_audit/3_boundaries -->
+```console
+$ custodes audit-tests test_pricing.py --target pricing.py
+Custodes 0.1.0 audit-tests: 2 tests in 1 file
+
+Findings: none
+
+Mutation testing of `pricing.py` (1 function)
+...
+    pricing.apply_discount  pricing.py:1
+        tests: test_pricing.py
+        score: 1.00 (23 killed, 0 survived, 0 unknown of 23 mutants) meets the
+        minimum 0.85
+
+Verdict: PASSED
+$ echo $?
+0
+```
+
+Every mutant is now caught. A mutant that hangs, or that breaks the tests before they run (for
+example an import error), counts as *unknown*, never as caught; unknown mutants that could bring
+the score below the minimum fail the verdict.
+
+**On a whole project.** Give the test directory and the source directory; each function is
+mutated and checked only against the test files that import it (`-j 4` runs four test runs at a
+time; use it only when your tests keep their files in `tmp_path`, because the runs share the
+project directory). The same command works in CI, with SARIF output for code scanning
+([7.1](#71-block-weak-contracts-in-ci)):
+
+<!-- not-run: a sketch for your own project layout -->
+```console
+$ custodes audit-tests tests --target src -j 4
+$ custodes audit-tests tests --target src -f sarif -o tests.sarif
+```
+
+A test that is meant to have no assertion, such as a smoke test that only checks that nothing
+raises, can say so with a comment in its body: `# custodes: ignore[NO_ASSERTIONS]`. The finding
+is then listed as suppressed and does not fail the verdict.
+
+> **In short:** green tests are not proof of anything. `custodes audit-tests` finds tests that
+> cannot fail, and with `--target` shows which bugs in your code the tests would let through.
+
+Details: [Reference 7.3](REFERENCE.md#73-custodes-audit-tests-tests_path) and
+[Reference 6.4](REFERENCE.md#64-every-finding-kind).
 
 ## 8. Reading a report
 
@@ -3044,7 +3277,7 @@ input on which the real code and the mutant give different answers, and the cont
 Here the one warning, `REDUNDANT_CLAUSE`, says that `result <= 20` follows from the other
 postcondition. You can delete it or keep it as documentation; the audit passes either way. Each
 finding says where it is (`location:`) and, when it is about one clause, which one.
-[Reference 6.4](REFERENCE.md#64-every-finding-kind) lists all 19 kinds.
+[Reference 6.4](REFERENCE.md#64-every-finding-kind) lists all 25 kinds.
 
 **Verdict.** `PASSED` or `FAILED`. A failed verdict lists every reason under it, one per line, as
 in [2.2](#22-your-first-audit).
@@ -3060,7 +3293,7 @@ result. For `custodes audit`:
 
 Exit code 1 never means a crash, and not every finding causes it: the audit above has a warning
 and exits 0. The other commands use the same three codes
-([Reference 7.7](REFERENCE.md#77-exit-codes)).
+([Reference 7.8](REFERENCE.md#78-exit-codes)).
 
 **JSON and SARIF.** `custodes audit --format json` prints the same report as one JSON object:
 every check, mutant and finding, then `passed` and `failure_reasons`. Use it in scripts; two runs
@@ -3481,7 +3714,7 @@ Details: [Reference 9](REFERENCE.md#9-troubleshooting-and-faq).
 | **Clause** | One rule of a contract: one `@requires` or `@ensures` string. |
 | **Contract**, **spec** | The rules a function must follow: its preconditions and postconditions. |
 | **Counterexample** | A valid input on which the code breaks its contract. |
-| **CRITICAL**, **WARNING**, **INFO** | How serious a finding is. A CRITICAL finding fails the CI gate. A WARNING is a problem to look at. Most do not fail the gate; those that do are a weak contract (`WEAK_SPEC`), code that could not be checked (`IMPL_UNVERIFIED`), and an undecided check the verdict depends on (`SOLVER_UNKNOWN`), as [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) lists. An INFO note says how a result was obtained. |
+| **CRITICAL**, **HIGH**, **WARNING**, **INFO** | How serious a finding is. A CRITICAL finding fails the CI gate. HIGH is used only by `custodes audit-tests`, for a test that cannot do its job, and fails its gate too ([7.6](#76-check-that-your-tests-can-catch-bugs)). A WARNING is a problem to look at. Most do not fail the gate; those that do are a weak contract (`WEAK_SPEC`), code that could not be checked (`IMPL_UNVERIFIED`), and an undecided check the verdict depends on (`SOLVER_UNKNOWN`), as [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) lists. An INFO note says how a result was obtained. |
 | **Cross-check** | Running the code on up to 50 sampled inputs to confirm a proof. `cross-checked: no` and the INFO note `PROOF_UNCHECKED` mean that the code could not be run, so the proof was not confirmed ([4.1](#41-a-precondition-that-no-input-can-meet)). |
 | **Domain bounds** | `@spec_meta(domain_bounds={"n": (0, 100)})`: a range for an `int` parameter that limits every check, not only the postconditions. |
 | **Dynamic**, **sampled** | Checked by running the code on sampled valid inputs (200 by default). Evidence, not a proof. |
@@ -3493,7 +3726,7 @@ Details: [Reference 9](REFERENCE.md#9-troubleshooting-and-faq).
 | **Hook** | In Claude Code, a command that Claude Code runs by itself at a fixed point, for example after every file edit ([6.5](#65-make-the-audit-automatic-with-a-hook)). |
 | **Kill score (MKS)** | The share of mutants that change behaviour and that the contract rejects. The default minimum is 0.85. |
 | **MCP** | Model Context Protocol, a standard way for AI coding tools to call outside tools. `custodes mcp` serves Custodes' checks this way ([6.3](#63-the-agents-loop-audit-fix-repeat)). |
-| **Mutant** | A copy of your function with one deliberate bug, such as `return 0` or `<` changed to `<=`. *Killed*: the contract rejects it. *Survived*: the contract accepts it although it behaves differently. |
+| **Mutant** | A copy of your function with one deliberate bug, such as `return 0` or `<` changed to `<=`. *Killed*: the contract rejects it. *Survived*: the contract accepts it although it behaves differently. For `custodes audit-tests`, the tests kill a mutant by failing on it ([7.6](#76-check-that-your-tests-can-catch-bugs)). |
 | **Nondeterministic** | `@spec_meta(nondeterministic=True)`: several results are correct for one input, so Custodes does not ask for exactly one. |
 | **Plugin** | In Claude Code, a package that adds features. The Custodes plugin adds a skill and the MCP tools ([6.2](#62-set-up-claude-code)). |
 | **Postcondition** | `@ensures(...)`: what the function promises about its result. |

@@ -1,4 +1,5 @@
-"""The execution port: run user functions on concrete inputs (ARCHITECTURE.md §4.5).
+"""The execution ports: run user functions on concrete inputs (ARCHITECTURE.md §4.5), and
+run a user's test suite (:class:`SuiteRunner`, ADR 0022 §6).
 
 Engines that need concrete behaviour (dynamic mutation analysis, dynamic
 verification, witness replay) depend only on the :class:`FunctionExecutor`
@@ -118,3 +119,110 @@ def is_not_run(outcome: ExecOutcome) -> bool:
     :data:`NOT_RUN_PREFIX`) is no evidence about the function either way.
     """
     return outcome.status == "error" and (outcome.error or "").startswith(NOT_RUN_PREFIX)
+
+
+# ---------------------------------------------------------------------------
+# Running a user's test suite (custodes audit-tests, ADR 0022 §6)
+# ---------------------------------------------------------------------------
+
+SuiteStatus = Literal["passed", "failed", "no_tests", "timeout", "error"]
+"""How one run of a test suite ended.
+
+``passed``: every collected test passed (or was skipped); ``failed``: a test failed or
+errored (pytest exit status 1, with no collection error); ``no_tests``: nothing was
+collected; ``timeout``: the run exceeded its time limit and was killed, or pytest-timeout (a
+project's ``timeout`` setting) stopped a test; ``error``: anything
+else (a collection error -- also when pytest goes on after it -- a usage error, an internal
+error, a crash, a missing pytest).
+"""
+
+
+class ServedModule(BaseModel):
+    """A target file whose imports the run watches, and the text it runs (ADR 0022 §6).
+
+    The run never invents an import: a module is served only when the test process's own
+    import system resolves its name to this file (under whatever name: ``shop.pricing``,
+    ``src.shop.pricing``), and then it runs :attr:`source` in place of the file's text.
+
+    Attributes:
+        path: The file (absolute); it stays the module's ``__file__``.
+        source: Text to run in place of the file's own (a mutant), or ``None`` for the file
+            as it is.  The file itself is never changed.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+    source: str | None = None
+
+
+class SuiteRunJob(BaseModel):
+    """One run of some test files.
+
+    Attributes:
+        test_files: The test files to run (absolute paths).
+        cwd: The working directory (the project root); it is also first on ``sys.path``,
+            as for ``python -m pytest``.
+        served: The target files whose imports the run watches (and serves, for a mutant).
+        timeout_s: Wall-clock limit of the run; the run is killed after it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    test_files: list[str] = Field(min_length=1)
+    cwd: str
+    served: list[ServedModule] = Field(default_factory=list)
+    timeout_s: float = Field(gt=0)
+
+
+class SuiteRunOutcome(BaseModel):
+    """How one :class:`SuiteRunJob` ended.
+
+    Attributes:
+        status: See :data:`SuiteStatus`.
+        exit_code: pytest's exit status (``None`` when the run's time limit ended it;
+            negative: the signal that ended the process).
+        failed: Node ids of the tests that failed or errored, in the order they ran.
+        passed: How many tests passed.
+        skipped: How many tests were skipped (including expected failures).
+        imported: The paths of :attr:`SuiteRunJob.served` files that the run imported.
+        unserved: Served path -> loader class, for mutants the run could not run: the tests
+            imported the file through a loader that cannot run given text, so the original
+            code ran in its place.
+        detail: Why the run ended as it did, for ``timeout`` and ``error`` (the end of the
+            output, a collection error, ...).
+        duration_s: Wall-clock time of the run (to size later time limits; not reported).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: SuiteStatus
+    exit_code: int | None = None
+    failed: list[str] = Field(default_factory=list)
+    passed: int = 0
+    skipped: int = 0
+    imported: list[str] = Field(default_factory=list)
+    unserved: dict[str, str] = Field(default_factory=dict)
+    detail: str | None = None
+    duration_s: float = 0.0
+
+
+@runtime_checkable
+class SuiteRunner(Protocol):
+    """Port through which ``custodes audit-tests`` runs the user's tests.
+
+    Attributes:
+        python: The interpreter that runs the tests (shown in the report).
+    """
+
+    python: str
+
+    def run(self, jobs: Sequence[SuiteRunJob]) -> list[SuiteRunOutcome]:
+        """Run every job and return one outcome per job, in job order.
+
+        A run that fails, times out or crashes is an outcome, never an exception.
+
+        Raises:
+            custodes.errors.ExecutionError: if no run can be started at all (no interpreter).
+        """
+        ...

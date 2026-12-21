@@ -80,8 +80,10 @@ from rich.text import Text
 from custodes.bench.schema import ModelBenchReport, SuiteReport, TaskResult
 from custodes.errors import OutputClosedError
 from custodes.reporting.models import (
+    SPEC_AUDIT_SEVERITIES,
     AnalysisMode,
     AuditReport,
+    AuditTestsReport,
     CandidateSpec,
     CheckOutcome,
     ClusteringReport,
@@ -99,10 +101,13 @@ from custodes.reporting.models import (
     Severity,
     SolverStatus,
     SourceLocation,
+    SuiteMutant,
+    TargetFunctionMutation,
     VacuityReport,
     VerificationReport,
     VerificationStatus,
     Witness,
+    agree,
     score_texts,
     value_repr,
 )
@@ -110,6 +115,7 @@ from custodes.reporting.models import (
 __all__ = [
     "ELLIPSIS",
     "MAX_LISTED_MUTANTS",
+    "MAX_LISTED_UNMAPPED",
     "MAX_TEXT_CHARS",
     "MAX_VALUE_CHARS",
     "OUTPUT_CLOSED_MESSAGE",
@@ -132,6 +138,8 @@ __all__ = [
     "render_equivalence",
     "render_model_bench",
     "render_suite",
+    "render_test_audit",
+    "render_test_audit_summary",
     "stderr_console",
     "stdout_console",
     "tolerate_unencodable",
@@ -151,12 +159,20 @@ ELLIPSIS: Final = "…"
 
 SEVERITY_STYLES: Final[Mapping[Severity, str]] = {
     Severity.CRITICAL: "bold red",
+    Severity.HIGH: "red",
     Severity.WARNING: "yellow",
     Severity.INFO: "blue",
 }
 """Console style of each severity label."""
 
-_SEVERITY_ORDER: Final = (Severity.CRITICAL, Severity.WARNING, Severity.INFO)
+_SEVERITY_ORDER: Final = SPEC_AUDIT_SEVERITIES
+"""Severities a spec audit shows (``HIGH`` is only used by ``audit-tests``, ADR 0022 §3)."""
+_TEST_AUDIT_SEVERITY_ORDER: Final = (
+    Severity.CRITICAL,
+    Severity.HIGH,
+    Severity.WARNING,
+    Severity.INFO,
+)
 _INDENT: Final = 4
 _REPR_CAP: Final = 4096
 """Longest string whose ``repr`` is taken whole (longer strings are cut first)."""
@@ -357,18 +373,23 @@ def _finding_lines(finding: Finding) -> list[RenderableType]:
     return [header, *(_indented(line) for line in body)]
 
 
-def _render_findings(findings: Sequence[Finding], console: Console, title: str) -> None:
-    """``findings`` grouped by severity (CRITICAL, WARNING, INFO), in report order within a group."""
+def _render_findings(
+    findings: Sequence[Finding],
+    console: Console,
+    title: str,
+    severities: Sequence[Severity] = _SEVERITY_ORDER,
+) -> None:
+    """``findings`` grouped by ``severities`` (most serious first), in report order within a group."""
     console.print()
     if not findings:
         console.print(_heading(f"{title}: none"))
         return
     counts = ", ".join(
         f"{sum(1 for f in findings if f.severity is severity)} {severity.value}"
-        for severity in _SEVERITY_ORDER
+        for severity in severities
     )
     console.print(_heading(f"{title} ({counts})"))
-    for severity in _SEVERITY_ORDER:
+    for severity in severities:
         group = [f for f in findings if f.severity is severity]
         if not group:
             continue
@@ -677,6 +698,218 @@ def _render_mutants(
                 2,
             )
         )
+
+
+# ---------------------------------------------------------------------------
+# audit-tests
+# ---------------------------------------------------------------------------
+
+MAX_LISTED_UNMAPPED: Final = 10
+"""Most unmapped target functions named in the terminal report (all are in the JSON)."""
+
+
+def render_test_audit(report: AuditTestsReport, console: Console) -> None:
+    """Render a ``custodes audit-tests`` report.
+
+    The header (tests and files read), the static findings grouped by severity, the
+    suppressed findings (one line each), the file-level errors, the mutation-testing part
+    (per target function: the kill score against the minimum, the counts, and up to
+    :data:`MAX_LISTED_MUTANTS` surviving and unknown mutants with their diffs; then the
+    unmapped and unmutated functions), and the verdict with every failure reason.
+
+    Args:
+        report: The report.
+        console: Where to write.
+    """
+    console.print(
+        Text.assemble(
+            (f"Custodes {report.version} audit-tests", _HEADING),
+            f": {_plural(len(report.tests), 'test')} in {_plural(len(report.files), 'file')}",
+        )
+    )
+    if not report.tests:
+        console.print(Text("No test was found.", style=_MUTED))
+    _render_findings(
+        [*report.findings, *(f for fn in report.mutation.functions for f in fn.findings)],
+        console,
+        "Findings",
+        _TEST_AUDIT_SEVERITY_ORDER,
+    )
+    if report.suppressed:
+        console.print()
+        console.print(_heading(f"Suppressed by `# custodes: ignore` ({len(report.suppressed)})"))
+        for finding in report.suppressed:
+            console.print(
+                _indented(Text(f"{finding.kind.value} in `{finding.function}`", style=_MUTED))
+            )
+    if report.errors:
+        console.print()
+        console.print(_heading(f"File-level errors ({len(report.errors)})", _BAD))
+        for error in report.errors:
+            _print_all(console, _finding_lines(error), level=1)
+    _render_test_mutation(report, console)
+    _render_verdict(
+        console,
+        passed=report.passed,
+        reasons=report.failure_reasons,
+        pass_word="PASSED",
+        fail_word="FAILED",
+    )
+
+
+def _render_test_mutation(report: AuditTestsReport, console: Console) -> None:
+    mutation = report.mutation
+    console.print()
+    if mutation.skipped_reason is not None:
+        console.print(_labelled("Mutation testing", f"not run: {mutation.skipped_reason}", _MUTED))
+        return
+    console.print(
+        _heading(
+            f"Mutation testing of `{mutation.target}` "
+            f"({_plural(len(mutation.functions), 'function')})"
+        )
+    )
+    if mutation.python:
+        console.print(_indented(_labelled("python", mutation.python, _MUTED)))
+    for function in mutation.functions:
+        _render_target_function(function, report.min_mks, console)
+    if mutation.not_mutated:
+        console.print(_indented(_heading(f"Not mutated ({len(mutation.not_mutated)})")))
+        for line in mutation.not_mutated:
+            console.print(_indented(Text(_cut(line), style=_MUTED), 2))
+    if mutation.unmapped:
+        shown = mutation.unmapped[:MAX_LISTED_UNMAPPED]
+        more = len(mutation.unmapped) - len(shown)
+        text = ", ".join(shown) + (f", ... and {more} more" if more else "")
+        console.print(
+            _indented(
+                _labelled(f"No test file imports ({len(mutation.unmapped)})", _cut(text), _MUTED)
+            )
+        )
+    for note in mutation.notes:
+        console.print(_indented(_labelled("note", _cut(note), _MUTED)))
+
+
+def _render_target_function(
+    function: TargetFunctionMutation, min_mks: float, console: Console
+) -> None:
+    title = Text.assemble((function.function, _HEADING), f"  {function.path}:{function.line}")
+    console.print(_indented(title))
+    lines: list[RenderableType] = [_labelled("tests", _cut(", ".join(function.test_files)))]
+    if not function.tested:
+        lines.append(_labelled("not tested", _cut(function.not_tested_reason or ""), _BAD))
+        _print_all(console, lines, level=2)
+        return
+    counts = (
+        f"{function.killed} killed, {function.survived} survived, {function.unknown} unknown "
+        f"of {_plural(function.evaluated, 'mutant')}"
+    )
+    if function.mks is None:
+        lines.append(_labelled("score", f"undetermined ({counts})", _UNDECIDED))
+    else:
+        score, minimum = score_texts(function.mks, min_mks)
+        verdict, style = ("meets", _GOOD) if function.mks >= min_mks else ("is below", _BAD)
+        lines.append(
+            Text.assemble(
+                ("score: ", _HEADING),
+                f"{score} ({counts}) ",
+                (f"{verdict} the minimum {minimum}", style),
+            )
+        )
+    lowest = function.mks_lower_bound
+    if function.unknown and lowest is not None:
+        lines.append(
+            _labelled(
+                "lower bound",
+                f"{score_texts(lowest, min_mks)[0]} if the unknown "
+                + agree(function.unknown, "mutant survives", "mutants survive"),
+                _UNDECIDED if lowest < min_mks else "",
+            )
+        )
+    _print_all(console, lines, level=2)
+    _render_suite_mutants(function.mutants, MutantStatus.SURVIVED, "Surviving mutants", console)
+    _render_suite_mutants(function.mutants, MutantStatus.UNKNOWN, "Unknown mutants", console)
+
+
+def _render_suite_mutants(
+    mutants: Sequence[SuiteMutant], status: MutantStatus, title: str, console: Console
+) -> None:
+    selected = [m for m in mutants if m.status is status]
+    if not selected:
+        return
+    shown = selected[:MAX_LISTED_MUTANTS]
+    count = (
+        f"{len(selected)}" if len(shown) == len(selected) else f"{len(shown)} of {len(selected)}"
+    )
+    console.print(_indented(_heading(f"{title} ({count})"), 2))
+    for mutant in shown:
+        console.print(
+            _indented(
+                Text.assemble(
+                    (mutant.mutant_id, _HEADING),
+                    f" [{mutant.operator.value}] ",
+                    _cut(mutant.description),
+                ),
+                3,
+            )
+        )
+        details: list[RenderableType] = []
+        if mutant.diff:
+            details.append(
+                Syntax(
+                    mutant.diff,
+                    "diff",
+                    theme="ansi_dark",
+                    background_color="default",
+                    word_wrap=True,
+                )
+            )
+        if mutant.reason:
+            details.append(_labelled("reason", _cut(mutant.reason), _MUTED))
+        _print_all(console, details, level=4)
+    if len(shown) < len(selected):
+        console.print(
+            _indented(
+                Text(
+                    f"... and {len(selected) - len(shown)} more (see the JSON report)", style=_MUTED
+                ),
+                3,
+            )
+        )
+
+
+def render_test_audit_summary(
+    report: AuditTestsReport,
+    console: Console,
+    *,
+    document: str,
+    destination: str,
+    nothing_loaded: bool,
+) -> None:
+    """One line: version, verdict, counts and where the ``document`` report was written.
+
+    Args:
+        report: The ``audit-tests`` report.
+        console: Where to print the line (not wrapped).
+        document: The kind of report written (``"text"``, ``"JSON"``, ``"SARIF"``).
+        destination: Where it was written.
+        nothing_loaded: Whether no test file could be read.
+    """
+    severities = dict.fromkeys(_TEST_AUDIT_SEVERITY_ORDER, 0)
+    for finding in report.all_findings:
+        severities[finding.severity] += 1
+    verdict = "PASSED" if report.passed else "FAILED"
+    if nothing_loaded:
+        verdict = "FAILED (nothing could be loaded)"
+    counts = ", ".join(f"{count} {severity.value}" for severity, count in severities.items())
+    console.print(
+        Text(
+            f"Custodes {report.version} audit-tests: {verdict}; "
+            f"{_plural(len(report.tests), 'test')} in {_plural(len(report.files), 'file')}; "
+            f"findings: {counts}; {document} report written to {destination}"
+        ),
+        soft_wrap=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1404,7 +1637,7 @@ def render_audit_summary(
         destination: Where it was written.
         nothing_loaded: Whether nothing could be audited (every input failed to load).
     """
-    severities = dict.fromkeys(Severity, 0)
+    severities = dict.fromkeys(_SEVERITY_ORDER, 0)
     for finding in report.all_findings:
         severities[finding.severity] += 1
     verdict = "PASSED" if report.passed else "FAILED"

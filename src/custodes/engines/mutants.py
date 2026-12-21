@@ -2,10 +2,13 @@
 
 :func:`generate_mutants` produces the mutants that Engine 2
 (:mod:`custodes.engines.mutation`) classifies; :func:`mutant_module_source`
-puts a mutant back into its module so that the sandbox can run it, and
+puts a mutant back into its module so that the sandbox can run it,
 :func:`mutant_rebinding_source` defines the mutant only after the original
-module has loaded (for modules whose top-level code calls the function).  All
-work on Python :mod:`ast` trees only; nothing here executes code.
+module has loaded (for modules whose top-level code calls the function), and
+:func:`spliced_module_source` puts a mutant of a function or method back into
+the module's own text, changing only the mutated expression (``custodes
+audit-tests``, ADR 0022 §5).  All work on Python :mod:`ast` trees and source
+text only; nothing here executes code.
 
 **Families** (SPECS.md §6 Engine 2 step 1, ARCHITECTURE.md §4.6).  Each mutant
 changes exactly one place of the function *body*.  Never changed: the
@@ -32,7 +35,7 @@ nested functions and lambdas are evaluated in the body, so they are mutated.)
 * ``RETURN`` -- each ``return e`` of the function itself (not of nested
   functions or lambdas), by declared return type: ``int`` → ``return 0`` and
   ``return e + 1``; ``float`` → ``return 0.0`` and ``return e + 1``; ``bool`` →
-  ``return not e``; ``str`` and ``list`` → none.
+  ``return not e``; ``str``, ``list`` and an unknown type (``None``) → none.
 
 **Order.**  Candidates are enumerated in source order of their *site*: the
 operator (its position is taken as the end of its left operand), the literal,
@@ -61,10 +64,11 @@ from __future__ import annotations
 import ast
 import copy
 import difflib
+import io
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, TypeVar
+from typing import Final, Literal, TypeVar
 
 from custodes.ir.schema import TypeInfo, TypeKind
 from custodes.reporting.models import MutationOperator
@@ -79,6 +83,7 @@ __all__ = [
     "generate_mutants",
     "mutant_module_source",
     "mutant_rebinding_source",
+    "spliced_module_source",
 ]
 
 ARITHMETIC_SWAPS: Final[dict[type[ast.operator], tuple[type[ast.operator], ...]]] = {
@@ -174,7 +179,7 @@ class MutantSet:
 
 
 def generate_mutants(
-    fn: ast.FunctionDef, return_type: TypeInfo, *, max_mutants: int = 50
+    fn: ast.FunctionDef, return_type: TypeInfo | None, *, max_mutants: int = 50
 ) -> MutantSet:
     """Generate the deterministic single-point mutants of ``fn``'s body.
 
@@ -183,7 +188,8 @@ def generate_mutants(
     Args:
         fn: The function definition.  It is not modified; line numbers in the
             descriptions are those of ``fn`` (shift it first to get module lines).
-        return_type: The declared return type (selects the ``RETURN`` variants).
+        return_type: The declared return type (selects the ``RETURN`` variants;
+            ``None`` when it is not known: no ``RETURN`` mutants).
         max_mutants: Most mutants returned (``0`` returns none, but still counts
             the candidates).
 
@@ -287,6 +293,212 @@ def _last_definition(module: ast.Module, function_name: str) -> ast.FunctionDef:
     if not targets:
         raise ValueError(f"the module has no module-level function `{function_name}`")
     return targets[-1]
+
+
+def spliced_module_source(
+    module_source: str, qualified_name: str, mutant: GeneratedMutant, *, line: int | None = None
+) -> str:
+    """The module's own text with only the mutated code of ``qualified_name`` changed.
+
+    ``qualified_name`` is ``"f"`` for a module-level function or ``"Class.method"``
+    (``"Outer.Inner.method"``) for a method; the last definition of each name at its level
+    is the one changed (the one bound when the module has loaded), or, with ``line``, the
+    function of that name whose ``def`` is on that line (a property's setter has its getter's
+    name).  The smallest node of
+    the function that differs from the mutant (with a source position) is replaced by the
+    mutant's code: an expression as ``code`` or ``(code)``, padded with newlines inside the parentheses
+    so that the lines below keep their numbers; an augmented assignment as a statement.
+    Comments, formatting and every other line stay as written.
+
+    The result is parsed again and must give exactly the original module with the mutant's
+    function in place (compared with :func:`ast.dump`).  A one-line expression is first
+    tried without parentheses (``x < 1`` reads better than ``x < (1)``).  When no form
+    parses to the mutant (positions inside an f-string, an unusual layout), the padding is
+    dropped; when that fails too, the module is unparsed with the mutant in place
+    (:func:`ast.unparse`; comments and line numbers are lost, the code is the same).
+
+    Raises:
+        SyntaxError: if ``module_source`` does not parse.
+        ValueError: if the module has no such function.
+        RecursionError: for a module too deep for the :mod:`ast` functions.
+    """
+    module = ast.parse(module_source)
+    original = _qualified_definition(module, qualified_name, line)
+    expected = copy.deepcopy(module)
+    holder, index = _qualified_slot(expected, qualified_name, line)
+    holder[index] = copy.deepcopy(mutant.tree)
+    wanted = ast.dump(expected)
+    difference = _difference(original, mutant.tree)
+    if difference is not None:
+        old, new = difference
+        for style in _SPLICE_STYLES:
+            text = _replace_segment(module_source, old, new, style=style)
+            if text is not None and _parses_to(text, wanted):
+                return text
+    return ast.unparse(expected)
+
+
+def _qualified_slot(
+    module: ast.Module, qualified_name: str, line: int | None = None
+) -> tuple[list[ast.stmt], int]:
+    """The body list holding the last definition of ``qualified_name`` (the one whose
+    ``def`` is on ``line``, when given), and its index."""
+    parts = qualified_name.split(".")
+    body: list[ast.stmt] = module.body
+    for depth, part in enumerate(parts):
+        last = depth == len(parts) - 1
+        wanted: tuple[type[ast.stmt], ...] = (
+            (ast.FunctionDef, ast.AsyncFunctionDef) if last else (ast.ClassDef,)
+        )
+        indexes = [
+            i
+            for i, stmt in enumerate(body)
+            if isinstance(stmt, wanted) and getattr(stmt, "name", None) == part
+        ]
+        if last and line is not None:
+            indexes = [i for i in indexes if body[i].lineno == line]
+        if not indexes:
+            raise ValueError(f"the module has no definition `{qualified_name}`")
+        if last:
+            return body, indexes[-1]
+        owner = body[indexes[-1]]
+        assert isinstance(owner, ast.ClassDef)
+        body = owner.body
+    raise ValueError(f"the module has no definition `{qualified_name}`")  # pragma: no cover
+
+
+def _qualified_definition(
+    module: ast.Module, qualified_name: str, line: int | None = None
+) -> ast.FunctionDef:
+    """The last ``def`` of ``qualified_name`` (``f`` or ``Class.method``) in ``module`` (the
+    one on ``line``, when given)."""
+    body, index = _qualified_slot(module, qualified_name, line)
+    node = body[index]
+    if not isinstance(node, ast.FunctionDef):
+        raise ValueError(f"`{qualified_name}` is not a plain (non-async) function")
+    return node
+
+
+def _difference(original: ast.AST, mutated: ast.AST) -> tuple[ast.AST, ast.AST] | None:
+    """The smallest positioned expression or statement of ``original`` that differs from
+    ``mutated``, with its twin.
+
+    The search goes on through nodes that are neither (an ``except`` handler, a ``case``, a
+    ``with`` item, a comprehension) to the expression or statement inside them.  ``None``
+    when the trees are equal or differ in more than one place below a node.
+    """
+    if ast.dump(original) == ast.dump(mutated):
+        return None
+    node_a, node_b = original, mutated
+    found: tuple[ast.AST, ast.AST] | None = None
+    while type(node_a) is type(node_b):
+        if isinstance(node_a, ast.expr | ast.stmt) and _span(node_a) is not None:
+            found = (node_a, node_b)
+        changed: list[tuple[object, object]] = []
+        for (_, value_a), (_, value_b) in zip(
+            ast.iter_fields(node_a), ast.iter_fields(node_b), strict=True
+        ):
+            if isinstance(value_a, list) and isinstance(value_b, list):
+                if len(value_a) != len(value_b):
+                    changed.append((value_a, value_b))
+                    continue
+                changed.extend(
+                    (a, b)
+                    for a, b in zip(value_a, value_b, strict=True)
+                    if _dumped(a) != _dumped(b)
+                )
+            elif _dumped(value_a) != _dumped(value_b):
+                changed.append((value_a, value_b))
+        if len(changed) != 1:
+            break
+        child_a, child_b = changed[0]
+        if not (
+            isinstance(child_a, ast.AST)
+            and isinstance(child_b, ast.AST)
+            and not isinstance(child_a, _OPERATOR_NODES)
+        ):
+            break  # an operator, a list or a plain value changed: this node is the smallest
+        node_a, node_b = child_a, child_b
+    if isinstance(node_a, ast.expr | ast.stmt) and _span(node_a) is not None:
+        return node_a, node_b
+    return found
+
+
+def _dumped(value: object) -> object:
+    return ast.dump(value) if isinstance(value, ast.AST) else value
+
+
+_SpliceStyle = Literal["bare", "padded", "parenthesised"]
+_SPLICE_STYLES: Final[tuple[_SpliceStyle, ...]] = ("bare", "padded", "parenthesised")
+"""How an expression's code replaces its text, in the order tried: as written, then in
+parentheses padded with the newlines the old text spanned, then in plain parentheses."""
+
+
+def _replace_segment(source: str, old: ast.AST, new: ast.AST, *, style: _SpliceStyle) -> str | None:
+    """``source`` with the text of ``old`` replaced by the code of ``new`` (``None``: no
+    position, or ``style`` does not apply)."""
+    position = _span(old)
+    if position is None:
+        return None
+    start_line, start_col, end_line, end_col = position
+    lines = io.StringIO(source, newline="").readlines()
+    if not 1 <= start_line <= end_line <= len(lines):
+        return None
+    head = lines[start_line - 1].encode("utf-8")
+    tail = lines[end_line - 1].encode("utf-8")
+    prefix = "".join(lines[: start_line - 1]) + head[:start_col].decode("utf-8", "replace")
+    suffix = tail[end_col:].decode("utf-8", "replace") + "".join(lines[end_line:])
+    code = ast.unparse(new)
+    if isinstance(old, ast.stmt):
+        if "\n" in code:
+            return None  # a statement that unparses to several lines: use the fallback
+        if style == "bare":
+            if start_line != end_line:
+                return None  # the lines below would move up
+            replacement = code
+        elif style == "padded":
+            # A statement written over several lines: the blank lines after the one-line
+            # code keep the lines below where they were.  When another statement follows on
+            # the same line (``...; c = 2``), the line breaks are continued with backslashes,
+            # since a line cannot start with ``;``.
+            breaks = end_line - start_line
+            if suffix.lstrip(" \t").startswith(";"):
+                replacement = code + " \\\n" * breaks
+            else:
+                replacement = code + "\n" * breaks
+        else:
+            replacement = code  # as a last resort, the lines below may move
+    elif style == "bare":
+        if start_line != end_line or "\n" in code:
+            return None  # without parentheses, a line break would end the statement
+        replacement = code
+    else:
+        padding = "\n" * (end_line - start_line) if style == "padded" else ""
+        replacement = f"({code}{padding})"
+    return prefix + replacement + suffix
+
+
+def _span(node: ast.AST) -> tuple[int, int, int, int] | None:
+    """``(lineno, col_offset, end_lineno, end_col_offset)`` of ``node``, if it has all four."""
+    start_line = getattr(node, "lineno", None)
+    start_col = getattr(node, "col_offset", None)
+    end_line = getattr(node, "end_lineno", None)
+    end_col = getattr(node, "end_col_offset", None)
+    if (
+        isinstance(start_line, int)
+        and isinstance(start_col, int)
+        and isinstance(end_line, int)
+        and isinstance(end_col, int)
+    ):
+        return start_line, start_col, end_line, end_col
+    return None
+
+
+def _parses_to(text: str, wanted: str) -> bool:
+    try:
+        return ast.dump(ast.parse(text)) == wanted
+    except (SyntaxError, ValueError, RecursionError):
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -607,9 +819,9 @@ def _boolean(site: _Site, node: ast.BoolOp | ast.UnaryOp) -> list[_Candidate]:
     return builder.candidates
 
 
-def _return(site: _Site, node: ast.Return, return_type: TypeInfo) -> list[_Candidate]:
+def _return(site: _Site, node: ast.Return, return_type: TypeInfo | None) -> list[_Candidate]:
     value = node.value
-    if site.nested or value is None:
+    if site.nested or value is None or return_type is None:
         return []
     replacements: list[ast.expr] = []
     if return_type.kind in (TypeKind.INT, TypeKind.REAL):
@@ -631,7 +843,7 @@ def _return(site: _Site, node: ast.Return, return_type: TypeInfo) -> list[_Candi
     return builder.candidates
 
 
-def _candidates(sites: list[_Site], return_type: TypeInfo) -> list[_Candidate]:
+def _candidates(sites: list[_Site], return_type: TypeInfo | None) -> list[_Candidate]:
     """All candidates of all sites (unsorted)."""
     found: list[_Candidate] = []
     for site in sites:

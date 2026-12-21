@@ -19,6 +19,10 @@ import sys
 
 import pytest
 
+collect_ignore_glob = ["fixtures/*"]
+"""Fixture projects (``tests/fixtures/audit_tests``) hold test files for ``custodes
+audit-tests`` to read; they are not tests of Custodes."""
+
 _IN_FRESH_PROCESS = "CUSTODES_TEST_IN_FRESH_PROCESS"
 """Set in the child interpreter, where the marked test runs normally."""
 

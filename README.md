@@ -16,6 +16,12 @@ sandboxed execution to answer three questions:
 - Is it strong enough to reject buggy implementations?
 - Do two specs written for the same requirement agree?
 
+It checks the other guard too, the **tests**: `custodes audit-tests` finds pytest and unittest
+tests that cannot fail (no assertion, an assertion that is always true, an error swallowed by
+`except Exception: pass`, a test of its own mocks), and with `--target` it runs the tests against
+mutants of your code to show which bugs they would let through
+([manual 7.6](docs/MANUAL.md#76-check-that-your-tests-can-catch-bugs)).
+
 Every verdict comes from a real Z3 query or a real run of the code; nothing is mocked or
 hard-coded. A query Z3 cannot decide is reported as `UNKNOWN`, and `UNKNOWN` never passes. The
 core works offline and needs no API key. It runs as a CLI with SARIF output for code scanning, as
@@ -26,6 +32,7 @@ verifiable [RLVR reward](#rlvr-reward).
 ```bash
 pip install custodes
 custodes audit my_module.py
+custodes audit-tests tests --target src
 ```
 
 This README is the short overview and reference. The [manual](docs/MANUAL.md) is the place to
@@ -515,7 +522,7 @@ spec.
 ## CLI reference
 
 Every command has `--help`. `--timeout-ms` (default 5000, range 1 to 2³²−1) is the per-query Z3
-timeout; `audit`, `diff`, `disambiguate` and `bench` accept it.
+timeout; `audit`, `audit-tests`, `diff`, `disambiguate` and `bench` accept it.
 
 **Exit codes**, the same for every command:
 
@@ -560,6 +567,37 @@ Engine 2 is skipped after a CRITICAL Engine 1 finding.
 WARNING and INFO findings alone do not fail the gate. The exit code is 2 when nothing could be
 audited: every input failed to load, or `--fn` matched nothing. An audit that finds no spec'd
 function passes, with a warning on stderr.
+
+### `custodes audit-tests TESTS_PATH...`
+
+Audits a pytest/unittest suite: do the tests check anything? Static checks on every test
+function (AST and Z3, nothing is run): `NO_ASSERTIONS` and `TAUTOLOGICAL_ASSERTION` (CRITICAL),
+`BROAD_EXCEPTION_SWALLOW`, `OVER_MOCKED_TEST` and `TRIVIAL_HYPOTHESIS_ASSUME` (HIGH). With
+`--target`, mutation testing: each function under `--target` that a test file explicitly imports
+is mutated, and only the test files that use it run against each mutant, with pytest in a fresh
+interpreter (the mutant is served from memory under its file's own path; no file is written). A
+kill score below `--min-mks` is a HIGH `WEAK_TEST_SUITE` finding. A mutant run that times out,
+cannot collect the tests, crashes or fails before it imports the mutated file is `UNKNOWN`, never
+killed.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--target PATH` | none | The code under test (file or directory); enables mutation testing. |
+| `-f, --format text\|terminal\|json\|sarif` | from `--output`'s suffix, else `text` | `text` is the terminal report. |
+| `-o, --output FILE` | stdout | Write the report to `FILE` and print a one-line summary. |
+| `--min-mks FLOAT` | `0.85` | Minimum kill score per target function. |
+| `--no-mutation` | off | Static checks only, even with `--target`. |
+| `--fail-on critical\|high\|warning` | `high` | Least serious finding severity that fails the gate (the `--min-mks` rule applies whatever it is). |
+| `--max-mutants N` | `50` | Mutants per target function. |
+| `-j, --jobs N` | `1` | Test runs at the same time (above 1, tests must not share files in the project directory). |
+| `--python EXE` | this interpreter | Interpreter that runs the tests (needs pytest). |
+| `--test-timeout S` | `300` | Limit of the baseline run; a mutant run gets `max(10, 3 × baseline + 5)`, at most this. |
+| `--memory-mb N` | `4096` | Address-space limit of a test run. |
+| `--seed N` | `42` | Seed for Z3 and Hypothesis. |
+
+`# custodes: ignore[KIND]` on a test's line, `def` line or at the top of its body suppresses a
+finding (it is still reported). Exit codes: 0 passed, 1 gate failed, 2 no test file could be
+read. Details: [reference 7.3](docs/REFERENCE.md#73-custodes-audit-tests-tests_path).
 
 ### `custodes diff FILE_A FILE_B`
 
@@ -1071,7 +1109,8 @@ That mode and custom suites are described in
 ## Python API
 
 The CLI, the MCP server and the benchmark all go through `custodes.api`: `audit_paths`,
-`audit_source`, `diff_paths`, `diff_sources`, `verify_source`, `score_sources` and `disambiguate`,
+`audit_source`, `audit_tests`, `diff_paths`, `diff_sources`, `verify_source`, `score_sources` and
+`disambiguate`,
 configured with `custodes.config.AuditConfig`. A runnable example and the table of `AuditConfig`
 parameters are in [`docs/USAGE.md`](docs/USAGE.md#python-api); the module APIs and exact
 semantics are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -1090,6 +1129,11 @@ When it ends, processes it left behind are killed (Linux, best effort). It has *
 or network isolation** (ADR 0005). Audit only code you would run in your own tests, and do not run
 Custodes on untrusted code. That includes the MCP tools, which run whatever source the agent
 sends.
+
+`custodes audit-tests --target` runs your test suite with pytest, once per mutant, in processes
+with time, memory and CPU limits but with your permissions and full filesystem and network
+access, as `pytest` itself would have. Without `--target`, it only reads the tests with `ast` and
+Z3. It never writes to your files: mutants are served from memory.
 
 Loading a spec never executes it. Python files are read with `ast` and SMT-LIB2 files with an
 s-expression reader, and Custodes' source contains no `eval` or `exec`. Implementations and

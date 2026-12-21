@@ -558,6 +558,7 @@ _ALLOWED_BY_PROMPT = [
 
 @pytest.mark.parametrize("clause", _ALLOWED_BY_PROMPT)
 def test_constructs_the_prompt_allows_are_accepted_by_the_parser(clause: str) -> None:
+    # custodes: ignore[NO_ASSERTIONS] -- the check is that parsing does not raise
     _name, params, return_type = parse_signature(_GRAMMAR_SIGNATURE)
     parse_clause(clause, ClauseKind.ENSURES, params, return_type)
 

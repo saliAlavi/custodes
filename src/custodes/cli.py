@@ -35,6 +35,9 @@ Exit codes (ARCHITECTURE.md §4.8):
   (:class:`~custodes.errors.OutputClosedError`, whatever the verdict was).  An
   unexpected exception (a bug in Custodes) also exits ``2`` from the console
   script, with its traceback on stderr, so it is never mistaken for a failed gate.
+* ``143`` (128 + ``SIGTERM``): the process was asked to end; as for Ctrl-C
+  (``130``), the work in progress is stopped first (``audit-tests`` kills its test
+  runs and removes their files).
 
 Options that Z3 takes as unsigned 32-bit integers are range-checked
 (``--timeout-ms`` 1 to 2**32-1, ``--seed`` 0 to 2**32-1), so they never wrap
@@ -72,10 +75,13 @@ import contextlib
 import importlib
 import math
 import os
+import signal
+import threading
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from enum import StrEnum
 from pathlib import Path
+from types import FrameType
 from typing import Annotated, Final, NoReturn
 
 import typer
@@ -88,8 +94,10 @@ from custodes.errors import AdapterError, CustodesError, OutputClosedError
 from custodes.llm.generator import DEFAULT_MODEL, generator_for
 from custodes.reporting.models import (
     AuditReport,
+    AuditTestsReport,
     DisambiguationReport,
     EquivalenceStatus,
+    Severity,
     int_too_long,
     value_repr,
 )
@@ -109,6 +117,8 @@ from custodes.reporting.terminal import (
     render_equivalence,
     render_model_bench,
     render_suite,
+    render_test_audit,
+    render_test_audit_summary,
     stdout_console,
 )
 
@@ -119,10 +129,13 @@ __all__ = [
     "EXIT_PASSED",
     "MCP_SERVER_MODULE",
     "AuditFormat",
+    "AuditTestsFormat",
+    "FailOn",
     "ReportFormat",
     "app",
     "audit_exit_code",
     "audit_format",
+    "audit_tests_exit_code",
     "default_jobs",
     "disambiguation_exit_code",
     "main",
@@ -162,6 +175,23 @@ class AuditFormat(StrEnum):
     TERMINAL = "terminal"
     JSON = "json"
     SARIF = "sarif"
+
+
+class AuditTestsFormat(StrEnum):
+    """Output formats of ``custodes audit-tests`` (``text`` is ``terminal``)."""
+
+    TEXT = "text"
+    TERMINAL = "terminal"
+    JSON = "json"
+    SARIF = "sarif"
+
+
+class FailOn(StrEnum):
+    """``audit-tests --fail-on``: the least serious finding severity that fails the gate."""
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    WARNING = "warning"
 
 
 class ReportFormat(StrEnum):
@@ -240,7 +270,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     """
     watch = StdoutWatch()
     try:
-        app(args=None if argv is None else list(argv), prog_name="custodes")
+        with _sigterm_unwinds():
+            app(args=None if argv is None else list(argv), prog_name="custodes")
+    except _Terminated:
+        _error_line("terminated by SIGTERM; the work in progress was stopped")
+        raise SystemExit(128 + signal.SIGTERM) from None
     except OutputClosedError as exc:
         _error_line(str(exc))
         raise SystemExit(EXIT_ERROR) from None
@@ -251,6 +285,40 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise
     except Exception as exc:  # the console script's last-resort handler
         _internal_error(exc)
+
+
+class _Terminated(BaseException):
+    """``SIGTERM`` arrived: unwinds the command like Ctrl-C, so that ``finally`` blocks run
+    (test runs are killed, temporary files removed) before the process exits."""
+
+
+def _raise_terminated(signum: int, frame: FrameType | None) -> None:
+    raise _Terminated
+
+
+@contextlib.contextmanager
+def _sigterm_unwinds() -> Iterator[None]:
+    """Turn ``SIGTERM`` into :class:`_Terminated` while the command runs (in the main thread,
+    and only where no other handler was installed)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+    if previous is not signal.SIG_DFL:
+        yield
+        return
+    signal.signal(signal.SIGTERM, _raise_terminated)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _finite_seconds(option: str, value: float) -> float:
+    """``value`` if it is a finite number of seconds, else a usage error."""
+    if not math.isfinite(value):
+        raise typer.BadParameter(f"{option} must be a finite number of seconds, got {value}")
+    return value
 
 
 def _internal_error(exc: Exception) -> NoReturn:
@@ -421,6 +489,220 @@ def audit_exit_code(report: AuditReport) -> int:
 def _audit_data(report: AuditReport, output_format: AuditFormat) -> JsonValue:
     """The JSON or SARIF document of ``report``."""
     if output_format is AuditFormat.SARIF:
+        from custodes.reporting.sarif import to_sarif
+
+        return to_sarif(report, base_path=Path.cwd())
+    return _with_verdict(report, report.passed, report.failure_reasons)
+
+
+# ---------------------------------------------------------------------------
+# audit-tests
+# ---------------------------------------------------------------------------
+
+
+@app.command("audit-tests")
+def audit_tests_command(
+    paths: Annotated[
+        list[Path],
+        typer.Argument(
+            show_default=False,
+            metavar="TESTS_PATH",
+            readable=False,
+            help=(
+                "Test files or directories (in a directory: test_*.py and *_test.py). A path "
+                "that does not exist or cannot be read is a CRITICAL load error."
+            ),
+        ),
+    ],
+    target: Annotated[
+        Path | None,
+        typer.Option(
+            "--target",
+            readable=False,
+            help=(
+                "The code under test (a file or directory). Each function a test file imports "
+                "and uses is mutated, and those test files must notice each mutant."
+            ),
+        ),
+    ] = None,
+    output_format: Annotated[
+        AuditTestsFormat | None,
+        typer.Option(
+            "--format",
+            "-f",
+            case_sensitive=False,
+            show_default=False,
+            help=(
+                "Output format (text is terminal). Default: sarif for an --output file ending "
+                "in .sarif, json for one ending in .json, text otherwise."
+            ),
+        ),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            dir_okay=False,
+            readable=False,
+            help="Write the report to this file and print a one-line summary instead.",
+        ),
+    ] = None,
+    min_mks: Annotated[
+        float,
+        typer.Option(
+            "--min-mks", min=0.0, max=1.0, help="Minimum mutation kill score per target function."
+        ),
+    ] = DEFAULT_CONFIG.min_mks,
+    no_mutation: Annotated[
+        bool,
+        typer.Option("--no-mutation", help="Run only the static checks, even with --target."),
+    ] = False,
+    fail_on: Annotated[
+        FailOn,
+        typer.Option(
+            "--fail-on",
+            case_sensitive=False,
+            help="Least serious finding severity that fails the gate (CRITICAL always does; "
+            "the --min-mks rule applies whatever this is).",
+        ),
+    ] = FailOn.HIGH,
+    max_mutants: Annotated[
+        int,
+        typer.Option("--max-mutants", min=1, help="Most mutants per target function."),
+    ] = DEFAULT_CONFIG.max_mutants,
+    jobs: Annotated[
+        int,
+        typer.Option(
+            "--jobs",
+            "-j",
+            min=1,
+            help="Test runs at the same time (above 1, the tests must not share files in the "
+            "project directory).",
+        ),
+    ] = 1,
+    python: Annotated[
+        str | None,
+        typer.Option(
+            "--python",
+            help="Interpreter that runs the tests (needs pytest, not Custodes). Default: this one.",
+        ),
+    ] = None,
+    test_timeout: Annotated[
+        float,
+        typer.Option(
+            "--test-timeout",
+            min=1.0,
+            callback=lambda value: _finite_seconds("--test-timeout", value),
+            help=(
+                "Seconds the tests may take on the original code; each mutant run gets "
+                "max(10, 3 x that run + 5), at most this."
+            ),
+        ),
+    ] = 300.0,
+    memory_mb: Annotated[
+        int, typer.Option("--memory-mb", min=64, help="Address-space limit of a test run (MiB).")
+    ] = 4096,
+    timeout_ms: TimeoutOption = DEFAULT_CONFIG.timeout_ms,
+    seed: Annotated[
+        int,
+        typer.Option(
+            "--seed",
+            min=0,
+            max=MAX_SEED,
+            help="Seed for Z3 and for Hypothesis (--hypothesis-seed).",
+        ),
+    ] = DEFAULT_CONFIG.random_seed,
+) -> None:
+    """Audit a pytest/unittest test suite: do the tests check anything?
+
+    Static checks on every test (no assertions, assertions that cannot fail, swallowed
+    errors, tests of their own mocks, Hypothesis assumptions that reject every input), then,
+    with --target, mutation testing: the tests that import a function must fail when it is
+    changed. Exit code 0 when the gate passes, 1 otherwise, 2 when no test file could be read.
+    """
+    chosen = _audit_tests_format(output_format, output)
+    config = AuditConfig(
+        timeout_ms=timeout_ms, min_mks=min_mks, max_mutants=max_mutants, random_seed=seed
+    )
+    with _user_errors():
+        from custodes.api import audit_tests
+
+        report = audit_tests(
+            paths,
+            target=target,
+            mutation=not no_mutation,
+            config=config,
+            fail_on=Severity(fail_on.value),
+            python=python,
+            jobs=jobs,
+            test_timeout_s=test_timeout,
+            memory_mb=memory_mb,
+        )
+    code = audit_tests_exit_code(report)
+    if output is None:
+        if chosen is AuditTestsFormat.TERMINAL:
+            render_test_audit(report, _stdout())
+        else:
+            _emit_json(_audit_tests_data(report, chosen))
+    else:
+        if chosen is AuditTestsFormat.TERMINAL:
+            text = plain_text(
+                lambda console: render_test_audit(report, console), width=_EXPORT_WIDTH
+            )
+        else:
+            text = json_text(_audit_tests_data(report, chosen))
+        _write_output(output, text)
+        render_test_audit_summary(
+            report,
+            _stdout(),
+            document=_DOCUMENT_KIND[chosen.value],
+            destination=str(output),
+            nothing_loaded=code == EXIT_ERROR,
+        )
+    if code == EXIT_ERROR:
+        _error_line(
+            f"nothing was audited: {_plural(len(report.errors), 'load error')} "
+            "(listed in the report)"
+        )
+    elif not report.tests and not report.errors:
+        _warning_line(
+            f"no test found in {_plural(len(report.files), 'file')}; nothing was checked (are "
+            "these the right paths?)"
+        )
+    raise typer.Exit(code)
+
+
+def _audit_tests_format(
+    output_format: AuditTestsFormat | None, output: Path | None
+) -> AuditTestsFormat:
+    """``--format`` (``text`` read as ``terminal``), else the ``--output`` suffix's format."""
+    if output_format is AuditTestsFormat.TEXT:
+        return AuditTestsFormat.TERMINAL
+    if output_format is not None:
+        return output_format
+    return AuditTestsFormat(audit_format(None, output).value)
+
+
+def audit_tests_exit_code(report: AuditTestsReport) -> int:
+    """The exit code of ``custodes audit-tests`` for ``report``.
+
+    :data:`EXIT_ERROR` when no test file could be read (there are load errors and no file
+    was read);
+    otherwise :data:`EXIT_PASSED` exactly when :attr:`AuditTestsReport.passed`, else
+    :data:`EXIT_FINDINGS`.
+
+    >>> audit_tests_exit_code(AuditTestsReport(version="0"))
+    0
+    """
+    if not report.files and report.errors:
+        return EXIT_ERROR
+    return EXIT_PASSED if report.passed else EXIT_FINDINGS
+
+
+def _audit_tests_data(report: AuditTestsReport, output_format: AuditTestsFormat) -> JsonValue:
+    """The JSON or SARIF document of an ``audit-tests`` report."""
+    if output_format is AuditTestsFormat.SARIF:
         from custodes.reporting.sarif import to_sarif
 
         return to_sarif(report, base_path=Path.cwd())

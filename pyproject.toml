@@ -65,6 +65,8 @@ dev = [
     "hypothesis>=6.100.0",
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
     "coverage>=7.10",
     "mypy>=1.10",
     "ruff>=0.5",
@@ -140,6 +142,8 @@ ignore_missing_imports = true
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# A sample user project whose tests are deliberately weak: `custodes audit-tests` must find them.
+extend-exclude = ["tests/fixtures/audit_tests"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "C4", "PIE", "PT", "RET", "N", "S102", "S307"]
