@@ -49,10 +49,11 @@
 | F-039 | Claude Code plugin and marketplace (MCP server via uvx, `audit-specs` skill) | done | .claude-plugin/marketplace.json, plugins/custodes/** | tests/test_packaging.py | 2026-12-20 |
 | F-040 | Same behaviour on Python 3.11 to 3.15 (huge-int display in violation messages, suite record nesting limit) | done | contracts.py, bench/runner.py | tests/test_{contracts,bench_and_reward,z3_encoder}.py | 2026-12-20 |
 | F-041 | SMT-LIB parsing stays out of Z3's main context (loaded `.smt2` files no longer change later samples and witnesses) | done | adapters/smtlib_adapter.py | tests/test_{smtlib_adapter,sampling}.py | 2026-12-20 |
-| F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | done | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
+| F-042 | License changed to MITNC-1.0, a source-available license (amends F-038's Apache-2.0) | removed | LICENSE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
 | F-043 | User manual rewritten as a guide with runnable examples, including a chapter on AI coding agents; full reference split out | done | docs/MANUAL.md, docs/REFERENCE.md, docs/examples/, tests/manual_examples.py | tests/test_manual.py | 2026-12-20 |
 | F-044 | Test suite portable to the C locale (GitHub's runners): the reward test that relied on a 64 MB limit stopping the worker is split | done | tests/interpreter_footprint.py, tests/test_reward_unit.py, tests/test_sandbox.py | tests/test_reward_unit.py, tests/test_sandbox.py | 2026-12-20 |
 | F-045 | `custodes audit-tests`: static checks of test suites and mutation testing of the functions they import (expansion spec v0.2, milestone 1) | done | testaudit/, runtime/{pytest_runner,pytest_bootstrap,processes}.py, runtime/base.py, engines/mutants.py, reporting/, cli.py, api.py | tests/test_audit_tests_{static,mutation,cli}.py, tests/test_{sarif,terminal,manual}.py | 2026-12-20 |
+| F-046 | License changed back to Apache-2.0, with a NOTICE file (replaces F-042's MITNC-1.0) | done | LICENSE, NOTICE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -976,7 +977,7 @@
     Those files were checked afterwards with ruff, mypy, `tests/test_packaging.py`,
     `tests/test_search.py` and the docs-copy tests.
 
-### F-042 License: MITNC-1.0  (status: done)
+### F-042 License: MITNC-1.0  (status: removed)
 - What: Custodes is licensed under the MIT + NO CLAUDE License 1.0 (`LicenseRef-MITNC-1.0`)
   instead of Apache-2.0, by the author's decision of 2026-12-20. It gives MIT-style terms to
   everyone except the Excluded Parties of its section 2 (Anthropic, PBC and the parties tied to
@@ -1022,6 +1023,8 @@
     Section 2(c) bears on both: it forbids knowingly providing the Work to an Excluded Party, and
     leaves independent users free to use tools of their choice for their own non-Anthropic
     purposes. Neither was changed (ADR 0020 §6).
+- Status change (2026-12-20): removed. F-046 replaced MITNC-1.0 with the Apache License 2.0
+  (ADR 0023), which excludes no one, so the open question above no longer applies.
 
 ### F-043 User manual: a guide with runnable examples, and a chapter on AI coding agents  (status: done)
 - What: the owner found the manual "very hard to understand", with no clear use cases, and asked
@@ -1169,3 +1172,44 @@
     - the private cache uses `config._inicache`, and a pytest without it stops with a usage
       error;
     - the limits listed above stay.
+
+### F-046 License: Apache-2.0, with a NOTICE file  (status: done)
+- What: Custodes is released under the Apache License 2.0 again, by the author's decision of
+  2026-12-20, in place of MITNC-1.0 (F-042). It is open source in the OSI sense. The MIT
+  License was chosen first that day and replaced before it was committed.
+- Where:
+  - `LICENSE`: the verbatim text from apache.org, as in commit d9922a0.
+  - `NOTICE` (new): `Custodes` and `Copyright 2026 Ali Alavi`.
+  - `pyproject.toml`: `license = "Apache-2.0"`, `license-files = ["LICENSE", "NOTICE"]`, and
+    `NOTICE` in uv's cache keys.
+  - `CITATION.cff`: `license: Apache-2.0` replaces `license-url`.
+  - `plugins/custodes/.claude-plugin/plugin.json` and the plugin README.
+  - README: the badge, the BibTeX entry and the License section, which still names the
+    third-party files that keep their own terms.
+  - CONTRIBUTING, ARCHITECTURE, REFERENCE (with a row for `NOTICE`), the CHANGELOG and the
+    license note in SPECS.md.
+- Tests: `tests/test_packaging.py`.
+  - `LICENSE` has the SHA-256 of apache.org's text.
+  - `NOTICE` names the author from `pyproject.toml` as the copyright holder.
+  - The installed metadata gives `License-Expression: Apache-2.0`, both license files, and no
+    license classifier.
+  - `CITATION.cff` has `license: Apache-2.0` and no `license-url`.
+  - No living document contains `MITNC`, `LicenseRef-`, `NO CLAUDE`, `source-available` or the
+    word `MIT`.
+  - The plugin manifest agrees with `pyproject.toml`, as before.
+  - The changed tests failed before the change: 7 of 16. After it, all 16 passed.
+  - tests/test_manual.py passed with tests/test_packaging.py (27 tests), and ruff,
+    `ruff format` and `mypy --strict` are clean. The full suite runs in GitHub's CI on the push;
+    the rest of the tree is what Slurm job 9202455 tested (see F-045).
+- Checks:
+  - `LICENSE` is byte-identical to the file of commit d9922a0.
+  - `uv build` passed. The wheel has `License-Expression: Apache-2.0` and both files under
+    `dist-info/licenses/`, identical to the repository's; the sdist has both.
+  - `twine check --strict` passed for both.
+  - cffconvert validated `CITATION.cff` against CFF 1.2.0.
+  - `claude plugin validate --strict` passed for the plugin and the marketplace.
+- Decisions: ADR 0023, which supersedes ADR 0020.
+- Known limits / follow-up:
+  - Not verified until the change is pushed: GitHub's license detection and PyPI's display.
+  - Commit d9922a0 carries Apache-2.0, and commits d253c05 to 94ebdec carry MITNC-1.0.
+  - Nothing here is legal advice.

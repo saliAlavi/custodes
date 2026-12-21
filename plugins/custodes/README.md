@@ -58,5 +58,4 @@ reviewing an agent's changes), and
 [Reference 4.3](https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp)
 has every setup option.
 
-License: [MIT + NO CLAUDE License 1.0](https://github.com/saliAlavi/custodes/blob/main/LICENSE)
-(MITNC-1.0, SPDX identifier `LicenseRef-MITNC-1.0`), a source-available license.
+License: [Apache-2.0](https://github.com/saliAlavi/custodes/blob/main/LICENSE).

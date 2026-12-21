@@ -3,7 +3,7 @@
 [![CI](https://github.com/saliAlavi/custodes/actions/workflows/ci.yml/badge.svg)](https://github.com/saliAlavi/custodes/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/custodes)](https://pypi.org/project/custodes/)
 [![Python](https://img.shields.io/pypi/pyversions/custodes)](https://pypi.org/project/custodes/)
-[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 *Quis custodiet ipsos custodes?* Who guards the guards? A verifier only checks code against a
 specification, so who checks the specification? Custodes is **the verifier for the verifier**.
@@ -1230,32 +1230,20 @@ reads [`CITATION.cff`](CITATION.cff); in BibTeX:
   title   = {Custodes: the verifier for the verifier},
   year    = {2026},
   version = {0.1.0},
-  license = {LicenseRef-MITNC-1.0},
+  license = {Apache-2.0},
   url     = {https://github.com/saliAlavi/custodes}
 }
 ```
 
 ## License
 
-Copyright 2026 Ali Alavi. Custodes is licensed under the [MIT + NO CLAUDE License 1.0](LICENSE)
-(MITNC-1.0, SPDX identifier `LicenseRef-MITNC-1.0`). In short:
-
-- It grants MIT-style rights to everyone except the Excluded Parties of its section 2. These are:
-  - Anthropic, PBC, its successors, assigns and affiliates;
-  - their officers, directors, employees, contractors and agents, when acting for them, on their
-    behalf or at their direction;
-  - systems owned, operated or controlled by Anthropic or its affiliates (Claude and Claude Code
-    among them), to the extent they operate for the benefit of Anthropic or its affiliates.
-- Everyone else must keep the copyright notice, the permission notice and section 2 in all copies
-  or substantial portions, and keep redistributions and derivative works subject to section 2.
-- They must not sublicense, transfer, sell or knowingly provide the Work to an Excluded Party.
-  Publishing the Work on a public repository or website is not a breach.
-
-Sections 1 and 2 of [`LICENSE`](LICENSE) give the exact terms. Where this summary differs,
-`LICENSE` governs.
-
-MITNC-1.0 is a source-available license. It is not OSI-approved, and it does not meet the Open
-Source Definition, whose §5 says that a license must not discriminate against any person or group.
+Copyright 2026 Ali Alavi. Custodes is licensed under the [Apache License 2.0](LICENSE). You may
+use, copy, change and redistribute it, also commercially. When you redistribute it, include the
+license and the [`NOTICE`](NOTICE) file, keep the copyright notices, and mark the files you
+changed. Each contributor also gives you a license to their patents that cover their
+contribution; your patent license ends if you sue anyone claiming that Custodes infringes a
+patent. The license gives no right to use the project's name as a trademark, and it comes with no
+warranty. This is a summary; the terms are in [`LICENSE`](LICENSE).
 
 Two files are third-party work and keep their own terms:
 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), adapted from the Contributor Covenant (CC BY-SA 4.0),

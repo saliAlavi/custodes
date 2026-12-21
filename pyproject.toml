@@ -3,8 +3,8 @@ name = "custodes"
 dynamic = ["version", "readme"]
 description = "The verifier for the verifier: finds vacuous, weak and inconsistent specifications with Z3, mutation testing and equivalence checking."
 requires-python = ">=3.11"
-license = "LicenseRef-MITNC-1.0"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
 maintainers = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
 keywords = [
@@ -92,6 +92,7 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "src/custodes/__init__.py" },
     { file = "LICENSE" },
+    { file = "NOTICE" },
 ]
 
 # PyPI renders the README without the repository around it, so its relative links

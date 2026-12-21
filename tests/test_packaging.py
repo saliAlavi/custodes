@@ -26,14 +26,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "custodes"
 SKILL_DIR = PLUGIN_ROOT / "skills" / "audit-specs"
 REPOSITORY_URL = "https://github.com/saliAlavi/custodes"
-LICENSE_EXPRESSION = "LicenseRef-MITNC-1.0"
-"""The SPDX expression for MITNC-1.0, which is not on the SPDX License List (ADR 0020)."""
+LICENSE_EXPRESSION = "Apache-2.0"
+"""The SPDX identifier of the Apache License 2.0 (ADR 0023)."""
 
-MITNC_SHA256 = "2090f6c6012b88de074e5c60de0a0fcd54bccae4b6250be747ebe0e90c9dfb71"
-"""SHA-256 of ``LICENSE`` in github.com/the-shop/mitnc as fetched on 2026-12-20."""
+APACHE_LICENSE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+"""SHA-256 of https://www.apache.org/licenses/LICENSE-2.0.txt, the verbatim text with the
+appendix left as written. python-multipart and sniffio, two installed dependencies, ship a
+license file with this hash (ADR 0023)."""
 
-MITNC_PLACEHOLDER = b"Copyright (c) 2026 The Shop"
-"""The copyright line of the published text, which each project replaces with its own."""
+NOTICE = "Custodes\nCopyright 2026 {holder}\n"
+"""The NOTICE file of section 4(d), which holds the copyright notice that redistributions keep."""
+
+LICENSED_DOCUMENTS = (
+    "README.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "SPECS.md",
+    "CITATION.cff",
+    "pyproject.toml",
+    "docs/MANUAL.md",
+    "docs/REFERENCE.md",
+    "docs/USAGE.md",
+    "docs/ARCHITECTURE.md",
+    "plugins/custodes/README.md",
+    "plugins/custodes/.claude-plugin/plugin.json",
+)
+"""Living documents that could name the license. The ADRs and the ledger are history: ADR 0020
+and F-042 record the earlier MITNC-1.0 license, and ADR 0023 the MIT License that was chosen and
+replaced before it was committed."""
 
 
 def _pyproject() -> dict[str, Any]:
@@ -70,30 +90,41 @@ def test_the_distribution_is_named_after_the_import_package_and_the_command() ->
     assert project["name"] == "custodes"
     assert project["scripts"] == {"custodes": "custodes.cli:main"}
     assert project["license"] == LICENSE_EXPRESSION
-    assert project["license-files"] == ["LICENSE"]
+    assert project["license-files"] == ["LICENSE", "NOTICE"]
     assert project["urls"]["Homepage"] == REPOSITORY_URL
     assert project["urls"]["Repository"] == REPOSITORY_URL
 
 
-def test_the_license_file_is_mitnc_1_0_with_only_the_copyright_holder_changed() -> None:
-    data = (REPO_ROOT / "LICENSE").read_bytes()
+def test_the_license_file_is_the_apache_license_2_0_verbatim() -> None:
+    text = (REPO_ROOT / "LICENSE").read_bytes()
+    assert text.startswith(b"\n                                 Apache License\n")
+    assert hashlib.sha256(text).hexdigest() == APACHE_LICENSE_SHA256
+
+
+def test_the_notice_file_names_the_author_as_copyright_holder() -> None:
     (author,) = _pyproject()["project"]["authors"]
-    holder = f"Copyright (c) 2026 {author['name']}".encode()
-    lines = data.decode("utf-8").splitlines()
-    assert lines[0] == "MIT + NO CLAUDE License (MITNC-1.0)"
-    assert lines[1] == f"SPDX-License-Identifier: {LICENSE_EXPRESSION}"
-    assert data.count(holder) == 1
-    published = data.replace(holder, MITNC_PLACEHOLDER, 1)
-    assert hashlib.sha256(published).hexdigest() == MITNC_SHA256
+    expected = NOTICE.format(holder=author["name"])
+    assert (REPO_ROOT / "NOTICE").read_bytes() == expected.encode("utf-8")
+
+
+def test_no_living_document_names_an_earlier_license() -> None:
+    stale = [
+        f"{name}:{text.count(chr(10), 0, match.start()) + 1}: {match.group(0)}"
+        for name in LICENSED_DOCUMENTS
+        for text in [(REPO_ROOT / name).read_text(encoding="utf-8")]
+        for match in re.finditer(r"MITNC|LicenseRef-|NO CLAUDE|source-available|\bMIT\b", text)
+    ]
+    assert stale == []
 
 
 def test_the_installed_metadata_declares_the_license() -> None:
-    """The build backend accepts the LicenseRef expression and ships the text (PEP 639)."""
+    """The build backend accepts the SPDX expression and ships the text (PEP 639)."""
     declared = metadata.metadata("custodes")
     assert declared["License-Expression"] == LICENSE_EXPRESSION
-    assert declared.get_all("License-File") == ["LICENSE"]
-    shipped = metadata.distribution("custodes").read_text("licenses/LICENSE")
-    assert shipped == (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert declared.get_all("License-File") == ["LICENSE", "NOTICE"]
+    for name in ("LICENSE", "NOTICE"):
+        shipped = metadata.distribution("custodes").read_text(f"licenses/{name}")
+        assert shipped == (REPO_ROOT / name).read_text(encoding="utf-8"), name
     classifiers = declared.get_all("Classifier") or []
     assert [c for c in classifiers if c.startswith("License ::")] == []
 
@@ -103,10 +134,9 @@ def test_the_citation_file_matches_the_package() -> None:
     project = _pyproject()["project"]
     assert citation["cff-version"] == "1.2.0"
     assert citation["version"] == custodes.__version__
-    # CFF's `license` accepts only SPDX License List identifiers, and a LicenseRef is not
-    # one, so the citation points at the license text instead (CFF 1.2.0 `license-url`).
-    assert "license" not in citation
-    assert citation["license-url"] == f"{REPOSITORY_URL}/blob/main/LICENSE"
+    # CFF 1.2.0's `license` takes SPDX License List identifiers, and Apache-2.0 is one.
+    assert citation["license"] == LICENSE_EXPRESSION
+    assert "license-url" not in citation
     assert citation["repository-code"] == REPOSITORY_URL
     (author,) = citation["authors"]
     (declared,) = project["authors"]
@@ -116,13 +146,12 @@ def test_the_citation_file_matches_the_package() -> None:
 
 def test_the_readme_states_the_license_and_the_files_it_does_not_cover() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "Apache" not in readme
-    assert "badge/license-MITNC--1.0-" in readme
+    assert re.search(r"\bMIT\b", readme) is None
+    assert "badge/license-Apache--2.0-" in readme
     assert f"license = {{{LICENSE_EXPRESSION}}}," in readme  # the BibTeX entry
     section = readme.split("\n## License\n", 1)[1].split("\n## ", 1)[0]
-    assert "MITNC-1.0" in section
-    assert "It is not OSI-approved" in section
-    assert "`LICENSE` governs" in section
+    assert "[Apache License 2.0](LICENSE)" in section
+    assert "[`NOTICE`](NOTICE)" in section
     assert "`CODE_OF_CONDUCT.md`" in section
     assert "`tests/fixtures/sarif/`" in section
 

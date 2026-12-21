@@ -9,7 +9,7 @@
   },
   "homepage": "https://github.com/saliAlavi/custodes",
   "repository": "https://github.com/saliAlavi/custodes",
-  "license": "LicenseRef-MITNC-1.0",
+  "license": "Apache-2.0",
   "keywords": [
     "formal-verification",
     "specifications",
