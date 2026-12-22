@@ -104,7 +104,7 @@ from typing import TypeAlias, TypeVar
 
 import z3
 
-from custodes.adapters.base import AdapterResult, read_text
+from custodes.adapters.base import AdapterOptions, AdapterResult, read_text
 from custodes.contracts import normalize_domain_bounds
 from custodes.errors import CustodesError, SpecParseError
 from custodes.ir.parser import RESULT_NAME
@@ -281,6 +281,10 @@ class SmtLibAdapter:
     """Loads spec'd functions from SMT-LIB2 files (one or more blocks per file)."""
 
     suffixes: tuple[str, ...] = (".smt2", ".smt")
+
+    def __init__(self, options: AdapterOptions | None = None) -> None:
+        """Create the adapter; SMT-LIB2 has no options (``options`` is accepted and ignored)."""
+        del options
 
     def load_source(self, source: str, *, origin: str | None = None) -> AdapterResult:
         """Extract every function block of ``source``.

@@ -35,15 +35,16 @@ from custodes.config import AuditConfig
 from custodes.errors import ExecutionError
 from custodes.runtime import ExecOutcome, ExecutionJob, FunctionExecutor, SubprocessExecutor
 from custodes.runtime.base import NOT_RUN_PREFIX, is_not_run
+from custodes.runtime.processes import wait_for_exit as _wait_for_exit
 from custodes.runtime.sandbox import (
     _read_output,
     _read_progress,
-    _wait_for_exit,
     module_load_timeout,
 )
 from custodes.runtime.worker import (
     MAX_RESULT_DEPTH,
     MAX_RESULT_ITEMS,
+    PROTOCOL_VERSION,
     TARGET_MODULE_NAME,
     UnserialisableValueError,
     decode_value,
@@ -150,7 +151,7 @@ def test_worker_rejects_a_request_of_another_protocol() -> None:
         timeout=60,
     )
     assert completed.returncode == 2
-    assert "expected a protocol 1 request" in completed.stderr
+    assert f"expected a protocol {PROTOCOL_VERSION} request" in completed.stderr
     assert completed.stdout == ""
 
 

@@ -791,6 +791,7 @@ class _MutationAudit:
                 self._encoding(None).inputs,
                 constants=self._impl.constants,
                 module=self._module,
+                contract_libraries=self._impl.contract_libraries,
             )
         except CustodesError as exc:
             return _Fallback(f"the mutant cannot be translated: {exc}")

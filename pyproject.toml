@@ -1,13 +1,16 @@
 [project]
 name = "custodes"
 dynamic = ["version", "readme"]
-description = "The verifier for the verifier: finds vacuous, weak and inconsistent specifications with Z3, mutation testing and equivalence checking."
+description = "Checks that tests and specifications can catch bugs: finds tests that cannot fail, the bugs a test suite lets through, and vacuous or weak contracts, with Z3 and mutation testing."
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
 maintainers = [{ name = "Ali Alavi", email = "sa.alavi.b@gmail.com" }]
 keywords = [
+    "testing",
+    "test-quality",
+    "pytest",
     "formal-verification",
     "formal-methods",
     "specifications",
@@ -75,6 +78,8 @@ dev = [
     "pyyaml>=6.0",
     "types-pyyaml>=6.0",
     "typeguard>=4.4",
+    "deal>=4.24",
+    "icontract>=2.7",
 ]
 
 [build-system]

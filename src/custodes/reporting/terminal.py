@@ -79,12 +79,14 @@ from rich.text import Text
 
 from custodes.bench.schema import ModelBenchReport, SuiteReport, TaskResult
 from custodes.errors import OutputClosedError
+from custodes.ir.module_scope import ContractLibrary
 from custodes.reporting.models import (
     SPEC_AUDIT_SEVERITIES,
     AnalysisMode,
     AuditReport,
     AuditTestsReport,
     CandidateSpec,
+    ChangeReport,
     CheckOutcome,
     ClusteringReport,
     Disagreement,
@@ -98,6 +100,7 @@ from custodes.reporting.models import (
     MutantResult,
     MutantStatus,
     MutationReport,
+    SandboxReport,
     Severity,
     SolverStatus,
     SourceLocation,
@@ -143,6 +146,7 @@ __all__ = [
     "stderr_console",
     "stdout_console",
     "tolerate_unencodable",
+    "unread_contracts_note",
 ]
 
 MAX_VALUE_CHARS: Final = 80
@@ -182,6 +186,7 @@ _BAD: Final = "bold red"
 _UNDECIDED: Final = "yellow"
 _MUTED: Final = "dim"
 _HEADING: Final = "bold"
+_WARNING_STYLE: Final = "bold yellow"
 
 _VERIFICATION_STYLES: Final[Mapping[VerificationStatus, str]] = {
     VerificationStatus.VERIFIED_PROVEN: _GOOD,
@@ -416,6 +421,61 @@ def _render_verdict(
         console.print(_indented(bullets))
 
 
+def _render_sandbox(sandbox: SandboxReport | None, console: Console) -> None:
+    """The sandbox mode and its warnings, if the code ran with less isolation than
+    ``linux-rlimit`` gives (nothing otherwise, ADR 0024)."""
+    if sandbox is None or not sandbox.warnings:
+        return
+    console.print()
+    console.print(
+        _heading(f"Sandbox: {sandbox.mode} (less isolation than linux-rlimit)", _WARNING_STYLE)
+    )
+    bullets = Table.grid(padding=(0, 1))
+    bullets.add_column(no_wrap=True)
+    bullets.add_column()
+    for warning in sandbox.warnings:
+        bullets.add_row(Text("-"), Text(warning))
+    console.print(_indented(bullets))
+
+
+def _pass_word(changes: ChangeReport | None) -> str:
+    """``NO_TARGETS`` for an incremental run that found no changed file, else ``PASSED``."""
+    return "NO_TARGETS" if changes is not None and changes.no_targets else "PASSED"
+
+
+def _render_changes(changes: ChangeReport | None, console: Console) -> None:
+    """The ``changes`` line of an incremental run (``--changed-only``, ``--base``)."""
+    if changes is not None:
+        console.print(_labelled("changes", changes.summary))
+
+
+def unread_contracts_note(unread: Mapping[ContractLibrary, int]) -> str:
+    """The note on contracts of libraries that were not read (ADR 0026), as one sentence.
+
+    >>> unread_contracts_note({"deal": 1, "icontract": 3})
+    'not audited: 1 function with deal contracts and 3 functions with icontract contracts, which are read only with `--libraries deal,icontract`'
+    """
+    parts = [
+        f"{_plural(count, 'function')} with {library} contracts"
+        for library, count in sorted(unread.items())
+    ]
+    listed = " and ".join(parts) if len(parts) <= 2 else ", ".join(parts)
+    libraries = ",".join(sorted(unread))
+    return f"not audited: {listed}, which are read only with `--libraries {libraries}`"
+
+
+def _changes_note(changes: ChangeReport | None) -> str:
+    """``; N changed files audited, M unchanged skipped (...)`` for a summary line."""
+    return "" if changes is None else f"; {changes.summary}"
+
+
+def _sandbox_note(sandbox: SandboxReport | None) -> str:
+    """``; sandbox: MODE (N warnings)`` for a summary line, if the mode has warnings."""
+    if sandbox is None or not sandbox.warnings:
+        return ""
+    return f"; sandbox: {sandbox.mode} ({_plural(len(sandbox.warnings), 'warning')})"
+
+
 # ---------------------------------------------------------------------------
 # Audit
 # ---------------------------------------------------------------------------
@@ -430,8 +490,9 @@ def render_audit(report: AuditReport, console: Console) -> None:
     (MKS against the threshold, the mutant counts, the mode) with up to
     :data:`MAX_LISTED_MUTANTS` surviving mutants (diff and witness) and unknown
     mutants (reason).  Then every function finding grouped by severity, the
-    file-level errors, and the verdict line (``PASSED`` / ``FAILED``) followed by
-    every entry of :attr:`AuditReport.failure_reasons`.
+    file-level errors, and the verdict line (``PASSED`` / ``FAILED``; ``NO_TARGETS`` for an
+    incremental run without a changed file) followed by every entry of
+    :attr:`AuditReport.failure_reasons`.
 
     Args:
         report: The audit report.
@@ -446,7 +507,13 @@ def render_audit(report: AuditReport, console: Console) -> None:
     )
     if report.files:
         console.print(_labelled("files", _cut(", ".join(report.files))))
-    if not report.functions:
+    _render_changes(report.changes, console)
+    if report.unread_contracts:
+        note = unread_contracts_note(report.unread_contracts)
+        console.print(Text(note[0].upper() + note[1:] + ".", style=_WARNING_STYLE))
+    if report.changes is not None and report.changes.no_targets:
+        console.print(Text("No changed file to audit.", style=_MUTED))
+    elif not report.functions:
         console.print(Text("No function with a specification was found.", style=_MUTED))
     for function in report.functions:
         _render_function(function, console)
@@ -456,11 +523,12 @@ def render_audit(report: AuditReport, console: Console) -> None:
         console.print(_heading(f"File-level errors ({len(report.errors)})", _BAD))
         for error in report.errors:
             _print_all(console, _finding_lines(error), level=1)
+    _render_sandbox(report.sandbox, console)
     _render_verdict(
         console,
         passed=report.passed,
         reasons=report.failure_reasons,
-        pass_word="PASSED",
+        pass_word=_pass_word(report.changes),
         fail_word="FAILED",
     )
 
@@ -727,7 +795,10 @@ def render_test_audit(report: AuditTestsReport, console: Console) -> None:
             f": {_plural(len(report.tests), 'test')} in {_plural(len(report.files), 'file')}",
         )
     )
-    if not report.tests:
+    _render_changes(report.changes, console)
+    if report.changes is not None and report.changes.no_targets:
+        console.print(Text("No changed file to audit.", style=_MUTED))
+    elif not report.tests and report.changes is None:
         console.print(Text("No test was found.", style=_MUTED))
     _render_findings(
         [*report.findings, *(f for fn in report.mutation.functions for f in fn.findings)],
@@ -748,11 +819,12 @@ def render_test_audit(report: AuditTestsReport, console: Console) -> None:
         for error in report.errors:
             _print_all(console, _finding_lines(error), level=1)
     _render_test_mutation(report, console)
+    _render_sandbox(report.sandbox, console)
     _render_verdict(
         console,
         passed=report.passed,
         reasons=report.failure_reasons,
-        pass_word="PASSED",
+        pass_word=_pass_word(report.changes),
         fail_word="FAILED",
     )
 
@@ -898,7 +970,7 @@ def render_test_audit_summary(
     severities = dict.fromkeys(_TEST_AUDIT_SEVERITY_ORDER, 0)
     for finding in report.all_findings:
         severities[finding.severity] += 1
-    verdict = "PASSED" if report.passed else "FAILED"
+    verdict = _pass_word(report.changes) if report.passed else "FAILED"
     if nothing_loaded:
         verdict = "FAILED (nothing could be loaded)"
     counts = ", ".join(f"{count} {severity.value}" for severity, count in severities.items())
@@ -906,7 +978,8 @@ def render_test_audit_summary(
         Text(
             f"Custodes {report.version} audit-tests: {verdict}; "
             f"{_plural(len(report.tests), 'test')} in {_plural(len(report.files), 'file')}; "
-            f"findings: {counts}; {document} report written to {destination}"
+            f"findings: {counts}{_sandbox_note(report.sandbox)}"
+            f"{_changes_note(report.changes)}; {document} report written to {destination}"
         ),
         soft_wrap=True,
     )
@@ -1101,8 +1174,9 @@ def render_suite(report: SuiteReport, console: Console) -> None:
 
     Per task a line (task id, domain, gold reward) and, indented under it, one
     line per trap (``caught`` or ``MISSED``, kind, reward, trap id), task errors, the mean gold reward per domain, the
-    gold pass rate, the trap catch rate, the wall time, and the verdict
-    (``PASS`` / ``FAIL``) followed by every entry of
+    gold pass rate, the trap catch rate, one line per test-suite task (``caught`` or
+    ``MISSED``, task id, the planted and the found failure modes), the wall time, and
+    the verdict (``PASS`` / ``FAIL``) followed by every entry of
     :attr:`SuiteReport.failure_reasons`.
 
     Args:
@@ -1110,18 +1184,19 @@ def render_suite(report: SuiteReport, console: Console) -> None:
         console: Where to write.
     """
     traps = "traps evaluated" if report.evaluate_traps else "traps not evaluated"
+    suites = f", {_plural(len(report.test_suites), 'test suite')}" if report.test_suites else ""
     console.rule(
         Text.assemble(
             ("Benchmark suite ", _HEADING),
             (f"`{report.suite}`", _HEADING),
-            f": {_plural(len(report.tasks), 'task')}, {traps}",
+            f": {_plural(len(report.tasks), 'task')}, {traps}{suites}",
         ),
         align="left",
     )
     if report.tasks:
         for line in _tasks_lines(report.tasks):
             console.print(line, overflow="fold")
-    else:
+    elif not report.test_suites:
         console.print(Text("No task was run.", style=_MUTED))
     _render_task_problems(report.tasks, console)
     console.print()
@@ -1146,6 +1221,8 @@ def render_suite(report: SuiteReport, console: Console) -> None:
                 f"({report.traps_caught}/{report.traps_total} traps caught)",
             )
         )
+    if report.test_suites:
+        _render_test_suites(report, console)
     console.print(_labelled("Wall time", f"{report.wall_time_s:.1f} s"))
     _render_verdict(
         console,
@@ -1153,6 +1230,29 @@ def render_suite(report: SuiteReport, console: Console) -> None:
         reasons=report.failure_reasons,
         pass_word="PASS",
         fail_word="FAIL",
+    )
+
+
+def _render_test_suites(report: SuiteReport, console: Console) -> None:
+    """One line per test-suite task (``caught``/``MISSED``, id, planted -> found), and the rate."""
+    console.print()
+    console.print(_heading("Test suites (audit-tests)"))
+    for suite in report.test_suites:
+        mark, style = ("caught", _GOOD) if suite.caught else ("MISSED", _BAD)
+        line = Text(mark, style=style)
+        line.append(f" {suite.task_id}: ")
+        if suite.error is not None:
+            line.append(_cut(suite.error), style=_BAD)
+        else:
+            planted = ", ".join(suite.planted) or "nothing (a good suite)"
+            found = ", ".join(suite.found) or "nothing"
+            line.append(f"planted {planted}; found {found}")
+        console.print(_indented(line), overflow="fold")
+    console.print(
+        _labelled(
+            "Test suites judged as planted",
+            f"{report.test_suites_caught}/{len(report.test_suites)}",
+        )
     )
 
 
@@ -1640,14 +1740,15 @@ def render_audit_summary(
     severities = dict.fromkeys(_SEVERITY_ORDER, 0)
     for finding in report.all_findings:
         severities[finding.severity] += 1
-    verdict = "PASSED" if report.passed else "FAILED"
+    verdict = _pass_word(report.changes) if report.passed else "FAILED"
     if nothing_loaded:
         verdict = "FAILED (nothing could be loaded)"
     counts = ", ".join(f"{count} {severity.value}" for severity, count in severities.items())
     console.print(
         Text(
             f"Custodes {report.version}: {verdict}; {_plural(len(report.functions), 'function')} "
-            f"in {_plural(len(report.files), 'file')}; findings: {counts}; "
+            f"in {_plural(len(report.files), 'file')}; findings: {counts}"
+            f"{_sandbox_note(report.sandbox)}{_changes_note(report.changes)}; "
             f"{document} report written to {destination}"
         ),
         soft_wrap=True,

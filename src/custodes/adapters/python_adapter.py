@@ -51,6 +51,17 @@ What is read:
   lone surrogate is not stored on the implementation (it cannot be serialised),
   and a clause that uses it is an error.
 
+* **Contract libraries** (opt-in, ADR 0026): with ``icontract`` or ``deal`` in
+  :attr:`~custodes.adapters.base.AdapterOptions.contract_libraries`, their
+  decorators (``@icontract.require(lambda x: x > 0)``, ``@deal.post(lambda r: r >
+  0)``, ...) are read as clauses too, in decorator order with the other clauses
+  (:mod:`custodes.adapters.library_contracts` says which ones and how).  A
+  library that is not enabled is not read: a function whose only contracts are
+  its decorators is skipped and counted in
+  :attr:`~custodes.adapters.base.AdapterResult.unread_contracts`, and a function
+  that also has Custodes clauses is an error (auditing part of a contract would
+  report the rest as complete).
+
 Every clause gets a :class:`~custodes.ir.schema.SourceSpan` (path, line of its
 decorator or docstring line).  A function that cannot be loaded (bad clause,
 unsupported annotation, non-literal decorator argument, nesting too deep to
@@ -74,11 +85,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple, TypeAlias
 
-from custodes.adapters.base import AdapterResult, read_bytes
+from custodes.adapters.base import AdapterOptions, AdapterResult, read_bytes
+from custodes.adapters.library_contracts import ACCEPTED_DECORATORS, library_clause
 from custodes.contracts import normalize_domain_bounds
 from custodes.errors import AdapterError, CustodesError, SpecParseError
 from custodes.ir.module_scope import (
     CONTRACT_DECORATORS,
+    LIBRARY_DECORATORS,
+    ContractLibrary,
+    LibraryDecorator,
     ModuleScope,
     bound_names,
     module_level_statements,
@@ -144,6 +159,10 @@ class PythonAdapter:
 
     suffixes: tuple[str, ...] = (".py",)
 
+    def __init__(self, options: AdapterOptions | None = None) -> None:
+        """Create the adapter; ``options.contract_libraries`` are read too (ADR 0026)."""
+        self.libraries = (options or AdapterOptions()).contract_libraries
+
     def load_source(self, source: str, *, origin: str | None = None) -> AdapterResult:
         """Extract every spec'd module-level function of ``source``.
 
@@ -155,7 +174,9 @@ class PythonAdapter:
             Units in source order, plus one error per function (or a single error
             for a file with a syntax error).
         """
-        return _extract(source, origin=origin, module_path=origin).result()
+        return _extract(
+            source, origin=origin, module_path=origin, libraries=self.libraries
+        ).result()
 
     def load_path(self, path: Path | str) -> AdapterResult:
         """Read a Python file (honouring its encoding declaration) and extract its units.
@@ -168,11 +189,17 @@ class PythonAdapter:
         """
         path = Path(path)
         source = _read_python_file(path)
-        return _extract(source, origin=str(path), module_path=str(path.resolve())).result()
+        return _extract(
+            source, origin=str(path), module_path=str(path.resolve()), libraries=self.libraries
+        ).result()
 
 
 def load_python_source(
-    source: str, *, origin: str | None = None, fn_name: str | None = None
+    source: str,
+    *,
+    origin: str | None = None,
+    fn_name: str | None = None,
+    contract_libraries: frozenset[ContractLibrary] = frozenset(),
 ) -> list[FunctionUnit]:
     """Strictly load spec'd functions from Python source.
 
@@ -180,6 +207,7 @@ def load_python_source(
         source: Python module text.
         origin: Path reported in locations and errors.
         fn_name: Load only this function; errors in other functions are ignored.
+        contract_libraries: Contract libraries whose decorators are read too (ADR 0026).
 
     Returns:
         The loaded units in source order (exactly the ``fn_name`` units if given).
@@ -198,7 +226,7 @@ def load_python_source(
         >>> [u.spec.name for u in units]
         ['inc']
     """
-    extraction = _extract(source, origin=origin, module_path=origin)
+    extraction = _extract(source, origin=origin, module_path=origin, libraries=contract_libraries)
     if extraction.file_errors:
         raise extraction.file_errors[0]
     outcomes = extraction.outcomes
@@ -286,18 +314,28 @@ class _Extraction:
     file_errors: list[SpecParseError] = field(default_factory=list)
     outcomes: list[_Outcome] = field(default_factory=list)
     function_names: frozenset[str] = frozenset()
+    unread_contracts: dict[ContractLibrary, int] = field(default_factory=dict)
 
     def result(self) -> AdapterResult:
         return AdapterResult(
             units=[o.unit for o in self.outcomes if o.unit is not None],
             errors=[*self.file_errors, *(o.error for o in self.outcomes if o.error is not None)],
+            unread_contracts=dict(sorted(self.unread_contracts.items())),
         )
 
 
-def _extract(source: str, *, origin: str | None, module_path: str | None) -> _Extraction:
+def _extract(
+    source: str,
+    *,
+    origin: str | None,
+    module_path: str | None,
+    libraries: frozenset[ContractLibrary] = frozenset(),
+) -> _Extraction:
     try:
         tree = ast.parse(source, filename=origin or "<unknown>")
-        module = _ModuleReader(source, tree, origin=origin, module_path=module_path)
+        module = _ModuleReader(
+            source, tree, origin=origin, module_path=module_path, libraries=libraries
+        )
     except _PARSE_FAILURES as exc:
         return _Extraction(file_errors=[_file_error(exc, origin)])
     functions = [s for s in tree.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -326,7 +364,11 @@ def _extract(source: str, *, origin: str | None, module_path: str | None) -> _Ex
         )
         outcomes.append(_Outcome(name="<module>", error=scan_error))
     outcomes.sort(key=lambda outcome: outcome.line)
-    return _Extraction(outcomes=outcomes, function_names=frozenset(f.name for f in functions))
+    return _Extraction(
+        outcomes=outcomes,
+        function_names=frozenset(f.name for f in functions),
+        unread_contracts=module.unread_contracts,
+    )
 
 
 def _file_error(exc: Exception, origin: str | None) -> SpecParseError:
@@ -364,7 +406,13 @@ class _ModuleReader:
     """Module-wide facts (imports, constants, rebinding) and per-function loading."""
 
     def __init__(
-        self, source: str, tree: ast.Module, *, origin: str | None, module_path: str | None
+        self,
+        source: str,
+        tree: ast.Module,
+        *,
+        origin: str | None,
+        module_path: str | None,
+        libraries: frozenset[ContractLibrary] = frozenset(),
     ) -> None:
         self.source = source
         self.lines = _LINE.findall(source)
@@ -373,6 +421,8 @@ class _ModuleReader:
         self.tree = tree
         self.scope = ModuleScope.from_tree(tree)
         self.constants = _module_constants(tree, self.scope)
+        self.libraries = libraries
+        self.unread_contracts: dict[ContractLibrary, int] = {}
 
     # -- errors --------------------------------------------------------------
 
@@ -389,25 +439,53 @@ class _ModuleReader:
         Raises:
             SpecParseError: if the function has contracts but cannot be loaded.
         """
-        decorators: list[tuple[str, ast.expr, ast.Call | None]] = []
+        decorators: list[tuple[str, ast.expr, ast.Call | None] | LibraryDecorator] = []
         unresolved: list[tuple[ast.expr, str]] = []
+        unread: list[LibraryDecorator] = []
         for dec in fn.decorator_list:
             kind = self.scope.decorator_kind(dec)
             if kind is not None:
                 decorators.append((kind, dec, self._decorator_call(dec)))
                 continue
+            found = self.scope.library_decorator(dec)
+            if found is not None:
+                (decorators if found.library in self.libraries else unread).append(found)
+                continue
             reason = self.scope.unresolved_decorator(dec)
+            library_reason = self.scope.unresolved_library(dec)
+            if reason is None and library_reason is not None:
+                reason = library_reason[1] if library_reason[0] in self.libraries else None
             if reason is not None:
                 unresolved.append((dec, reason))
         docstring_lines = list(self._docstring_clause_lines(fn))
+        # Like `@spec_meta`, a library marker that says nothing about values
+        # (`@deal.safe`) does not make a function contracted on its own.
+        unread = [d for d in unread if (d.library, d.name) not in ACCEPTED_DECORATORS]
         if (
             not docstring_lines
             and not unresolved
-            and not any(kind in CLAUSE_DECORATORS for kind, _, _ in decorators)
+            and not any(
+                (entry.library, entry.name) not in ACCEPTED_DECORATORS
+                if isinstance(entry, LibraryDecorator)
+                else entry[0] in CLAUSE_DECORATORS
+                for entry in decorators
+            )
         ):
+            for library in sorted({found.library for found in unread}):
+                self.unread_contracts[library] = self.unread_contracts.get(library, 0) + 1
             return None
         if isinstance(fn, ast.AsyncFunctionDef):
             raise self._error(fn, fn.lineno, "async functions are not supported")
+        if unread:
+            found = unread[0]
+            raise self._error(
+                fn,
+                found.line,
+                f"decorator `@{found.library}.{found.name}` is a {found.library} contract, "
+                f"which is read only with `--libraries {found.library}`; auditing the rest of "
+                "the contract without it would report a partial contract as complete, so "
+                "this function is not audited",
+            )
         if unresolved:
             dec, reason = unresolved[0]
             raise self._error(
@@ -439,7 +517,14 @@ class _ModuleReader:
         clauses: list[_Clause] = []
         meta = SpecMeta()
         bound_lines: dict[str, int] = {}  # domain-bounded parameter -> its @spec_meta line
-        for kind, dec, call in decorators:
+        parameter_names = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)]
+        read: list[ContractLibrary] = []
+        for entry in decorators:
+            if isinstance(entry, LibraryDecorator):
+                read.append(entry.library)
+                clauses.extend(self._library_clauses(fn, entry, parameter_names))
+                continue
+            kind, dec, call = entry
             if call is None:
                 raise self._error(fn, dec.lineno, f"`@{kind}` must be called with arguments")
             if kind == "spec_meta":
@@ -453,7 +538,22 @@ class _ModuleReader:
 
         params, return_type = self._signature(fn)
         spec = self._build_spec(fn, params, return_type, clauses, meta, bound_lines)
-        return FunctionUnit(spec=spec, implementation=self._implementation(fn))
+        implementation = self._implementation(fn, tuple(sorted(set(read))))
+        return FunctionUnit(spec=spec, implementation=implementation)
+
+    def _library_clauses(
+        self, fn: _FunctionNode, found: LibraryDecorator, parameters: list[str]
+    ) -> list[_Clause]:
+        """The clause a contract-library decorator adds (none for an accepted marker)."""
+        try:
+            clause = library_clause(found, parameters, self.scope)
+        except SpecParseError as exc:
+            raise self._error(fn, exc.line, str(exc)) from None
+        if clause is None:
+            return []
+        dec = next(d for d in fn.decorator_list if d.lineno == found.line)
+        span = self._span(dec)
+        return [_Clause(clause.kind, clause.text, clause.line, ClauseSource(clause.text, span))]
 
     # -- decorators -----------------------------------------------------------
 
@@ -730,7 +830,9 @@ class _ModuleReader:
 
     # -- implementation -------------------------------------------------------
 
-    def _implementation(self, fn: _FunctionNode) -> Implementation:
+    def _implementation(
+        self, fn: _FunctionNode, libraries: tuple[ContractLibrary, ...] = ()
+    ) -> Implementation:
         first = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
         last = fn.end_lineno if fn.end_lineno is not None else fn.lineno
         # A string with a lone surrogate cannot be serialised (JSON, cache keys); a
@@ -749,6 +851,7 @@ class _ModuleReader:
             module_path=self.module_path,
             lineno=fn.lineno,
             constants=constants,
+            contract_libraries=libraries,
         )
 
 
@@ -794,6 +897,8 @@ class _ContractScan:
         # Calls that are decorators, or the call a decorator variable holds, are
         # judged with their function (or are clauses of it), not as stray calls.
         self._handled = {id(v.call) for v in self._scope.decorator_variables.values()}
+        self._handled |= {id(call) for _, _, call in self._scope.libraries.variables.values()}
+        self._libraries = reader.libraries
         self._reported: set[str] = set()
         self._outcomes: list[_Outcome] = []
 
@@ -852,7 +957,11 @@ class _ContractScan:
             # function it decorates (an unresolved decorator), not as a stray call.
             assigned = node.targets if isinstance(node, ast.Assign) else [node.target]
             if all(
-                isinstance(t, ast.Name) and t.id in self._scope.unresolved_contracts
+                isinstance(t, ast.Name)
+                and (
+                    t.id in self._scope.unresolved_contracts
+                    or t.id in self._scope.libraries.unresolved
+                )
                 for t in assigned
             ):
                 self._handled.add(id(node.value))
@@ -907,6 +1016,8 @@ class _ContractScan:
                 kind is None and self._scope.unresolved_decorator(dec) is not None
             ):
                 return f"`@{_snippet(dec)}`"
+            if self._library_contract(dec):
+                return f"`@{_snippet(dec)}`"
         if next(self._reader._docstring_clause_lines(fn), None) is not None:
             return "docstring contract clauses"
         return None
@@ -951,7 +1062,29 @@ class _ContractScan:
         if kind is None and (reason := self._scope.unresolved_decorator(node)) is not None:
             what = f"calls `{head}`, which may be a Custodes contract decorator ({reason}),"
             return what, (func.attr if isinstance(func, ast.Attribute) else str(head))
+        member = self._scope.library_member(func)
+        if isinstance(func, ast.Name) and func.id in self._scope.libraries.variables:
+            library, name, _ = self._scope.libraries.variables[func.id]
+            member = (library, name)
+        if (
+            member is not None
+            and member[0] in self._libraries
+            and member[1] in LIBRARY_DECORATORS[member[0]]
+        ):
+            return f"applies {member[0]}'s `{member[1]}`", f"{member[0]}.{member[1]}"
+        unresolved = self._scope.unresolved_library(node)
+        if unresolved is not None and unresolved[0] in self._libraries:
+            what = f"calls `{head}`, which may be a {unresolved[0]} contract ({unresolved[1]}),"
+            return what, str(head)
         return None
+
+    def _library_contract(self, dec: ast.expr) -> bool:
+        """Whether ``dec`` is (or may be) a decorator of an enabled contract library."""
+        found = self._scope.library_decorator(dec)
+        if found is not None:
+            return found.library in self._libraries
+        unresolved = self._scope.unresolved_library(dec)
+        return unresolved is not None and unresolved[0] in self._libraries
 
     def _call(self, node: ast.Call, where: _Where) -> None:
         """Report a call of a clause decorator that is not a decorator (a stray contract)."""

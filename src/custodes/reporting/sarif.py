@@ -473,6 +473,26 @@ def to_sarif(
     }
     if isinstance(report, AuditTestsReport):
         verdict = {"command": report.command, **verdict, "fail_on": report.fail_on.value}
+    if report.changes is not None:
+        verdict["changes"] = _json_safe(report.changes.model_dump(mode="json"))
+    sandbox = report.sandbox
+    if sandbox is not None:
+        verdict["sandbox"] = {
+            "mode": sandbox.mode,
+            "memory_limit": sandbox.memory_limit,
+            "cpu_limit": sandbox.cpu_limit,
+            "process_cleanup": sandbox.process_cleanup,
+            "warnings": [_text(warning) for warning in sandbox.warnings],
+        }
+        if sandbox.warnings:
+            # A degraded sandbox is a fact about the run, not a finding (ADR 0024).
+            invocation["toolExecutionNotifications"] = [
+                {
+                    "level": "warning",
+                    "message": {"text": _text(f"sandbox mode {sandbox.mode}: {warning}")},
+                }
+                for warning in sandbox.warnings
+            ]
     run: dict[str, JsonValue] = {
         "tool": {"driver": driver},
         "invocations": [invocation],
@@ -758,12 +778,20 @@ def _quote(path: str) -> str:
     return quote_from_bytes(raw, safe="/")
 
 
-def _file_uri(absolute: Path) -> str:
-    """The ``file://`` URI of an absolute path."""
+def _file_uri(absolute: PurePath) -> str:
+    """The ``file://`` URI of an absolute path, written as :meth:`PurePath.as_uri` writes it
+    (``file:///C:/x`` for a Windows drive, ``file://server/share/x`` for a UNC path) also
+    when that method refuses the name (a lone surrogate)."""
     try:
         return absolute.as_uri()
     except (UnicodeEncodeError, ValueError):
-        return f"file://{_quote(absolute.as_posix())}"
+        posix = absolute.as_posix()
+        drive = absolute.drive
+        if len(drive) == 2 and drive[1] == ":":
+            return f"file:///{drive}{_quote(posix[2:])}"
+        if posix.startswith("//"):
+            return f"file:{_quote(posix)}"
+        return f"file://{_quote(posix)}"
 
 
 # ---------------------------------------------------------------------------

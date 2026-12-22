@@ -4,9 +4,12 @@
 ``PYTHON custodes_pytest_bootstrap.py RUN.json`` (:mod:`custodes.runtime.pytest_bootstrap`,
 copied into a private temporary directory) in the job's working directory:
 
-* in a new session (its own process group), killed with the whole group after the job's
-  time limit, and -- on Linux, best effort -- with every process of the user whose
-  environment carries the run's random token (children that left the group);
+* so that it ends with every process it started
+  (:func:`~custodes.runtime.processes.start_contained`): on POSIX in a new session (its own
+  process group), killed with the whole group after the job's time limit, and -- in
+  ``linux-rlimit`` mode, best effort -- with every process of the user whose environment
+  carries the run's random token (children that left the group); on Windows in a job
+  object (``taskkill /T`` where none can be made);
 * with the parent's environment plus ``PYTHONHASHSEED=0``, ``PYTHONDONTWRITEBYTECODE=1``, a
   private, empty Hypothesis storage directory (no example database is shared between runs)
   and a private ``TMPDIR`` (also ``TEMP``/``TMP``), with ``--hypothesis-seed`` set and
@@ -16,10 +19,12 @@ copied into a private temporary directory) in the job's working directory:
   ``log_file``, ...) written into the run's directory, not the project;
 * with a private, empty pytest cache directory (``--lf``, ``--ff``, ``--sw`` see no other
   run, and nothing is written to the project's ``.pytest_cache``);
-* with ``RLIMIT_AS``/``RLIMIT_CPU`` limits where the platform has them (the CPU limit allows
-  every core for the whole time limit: it only backs up the wall-clock kill);
-* holding the write end of a pipe whose read end the run watches: if this process ends in
-  any way (even ``SIGKILL``), the run kills its own process group.
+* with the ``RLIMIT_AS`` limit in ``linux-rlimit`` mode and the ``RLIMIT_CPU`` limit on
+  POSIX (:mod:`custodes.runtime.capabilities`; the CPU limit allows every core for the
+  whole time limit: it only backs up the wall-clock kill);
+* on POSIX, holding the write end of a pipe whose read end the run watches: if this process
+  ends in any way (even ``SIGKILL``), the run kills its own process group.  On Windows the
+  job object does the same: the system ends its processes when this process ends.
 
 A run whose collection failed is an ``error`` whatever pytest's exit status (with
 ``--continue-on-collection-errors`` pytest exits with 1, as for a failed test).  A run in
@@ -40,21 +45,21 @@ import math
 import os
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from custodes.cancellation import CancellationToken, current_token
 from custodes.errors import ExecutionError
 from custodes.runtime.base import SuiteRunJob, SuiteRunOutcome, SuiteStatus
-from custodes.runtime.processes import kill_marked_processes, signal_name, wait_for_exit
+from custodes.runtime.capabilities import SandboxCapabilities, SandboxMode, sandbox_capabilities
+from custodes.runtime.processes import signal_name, start_contained
 
 __all__ = ["BOOTSTRAP_NAME", "RUN_TOKEN_ENV", "PytestRunner"]
 
@@ -86,8 +91,14 @@ class PytestRunner:
         python: The interpreter that runs the tests (default: the one running Custodes).
             It needs pytest and the project's dependencies, not Custodes.
         jobs: How many runs may go at the same time (at least 1).
-        memory_mb: Address-space limit of a run (``None``: no limit).
+        memory_mb: Address-space limit of a run (``None``: no limit); it applies only in
+            ``linux-rlimit`` mode.
         hypothesis_seed: Seed passed to Hypothesis' pytest plugin (``--hypothesis-seed``).
+        sandbox_mode: The isolation of the runs (``None``: the strongest this platform has;
+            ADR 0024).
+
+    Raises:
+        SandboxModeError: if ``sandbox_mode`` is stronger than this platform's.
     """
 
     def __init__(
@@ -97,6 +108,7 @@ class PytestRunner:
         jobs: int = 1,
         memory_mb: int | None = 4096,
         hypothesis_seed: int = 0,
+        sandbox_mode: SandboxMode | None = None,
     ) -> None:
         """Configure the runner (see the class docstring)."""
         if jobs < 1:
@@ -105,6 +117,14 @@ class PytestRunner:
         self.jobs = jobs
         self.memory_mb = memory_mb
         self.hypothesis_seed = hypothesis_seed
+        self.capabilities = sandbox_capabilities(sandbox_mode)
+        self._used: SandboxCapabilities | None = None
+
+    @property
+    def sandbox_used(self) -> SandboxCapabilities | None:
+        """The isolation the runs had: ``None`` until a run has started (the weaker where a
+        run could not be placed in a Windows job object)."""
+        return self._used
 
     def run(self, jobs: Sequence[SuiteRunJob]) -> list[SuiteRunOutcome]:
         """Run every job (up to :attr:`jobs` at a time); one outcome per job, in job order.
@@ -166,8 +186,10 @@ class PytestRunner:
             private.mkdir(parents=True)
         result_path = run_directory / "result.json"
         # The run watches the read end; only this process holds the write end, so the run
-        # sees end of file when this process is gone, however it ended.
-        watch_fd, held_fd = os.pipe()
+        # sees end of file when this process is gone, however it ended.  (Windows: the
+        # run's job object ends it with this process instead.)
+        capabilities = self.capabilities
+        watch_fd, held_fd = os.pipe() if capabilities.process_groups else (None, None)
         try:
             config = {
                 "test_files": list(job.test_files),
@@ -176,8 +198,12 @@ class PytestRunner:
                 "basetemp": str(run_directory / "basetemp"),
                 "output_dir": str(outputs),
                 "cache_dir": str(run_directory / "cache"),
-                "memory_mb": self.memory_mb,
-                "cpu_s": (math.ceil(job.timeout_s) + _CPU_EXTRA_S) * max(1, os.cpu_count() or 1),
+                "memory_mb": self.memory_mb if capabilities.memory_limit else None,
+                "cpu_s": (
+                    (math.ceil(job.timeout_s) + _CPU_EXTRA_S) * max(1, os.cpu_count() or 1)
+                    if capabilities.cpu_limit
+                    else None
+                ),
                 "hypothesis_seed": self.hypothesis_seed,
                 "watch_fd": watch_fd,
             }
@@ -199,30 +225,30 @@ class PytestRunner:
             started = time.monotonic()
             with open(output_path, "wb") as output:
                 try:
-                    process = subprocess.Popen(
+                    run = start_contained(
                         command,
+                        capabilities,
                         stdin=subprocess.DEVNULL,
                         stdout=output,
                         stderr=subprocess.STDOUT,
                         cwd=job.cwd,
                         env=env,
-                        close_fds=True,
-                        pass_fds=(watch_fd,),
-                        start_new_session=True,
+                        marker=f"{RUN_TOKEN_ENV}={token}".encode("ascii"),
+                        pass_fds=() if watch_fd is None else (watch_fd,),
                     )
                 except (OSError, ValueError) as exc:
                     raise ExecutionError(f"cannot start the test run {command}: {exc}") from exc
+                self._note_used(run.capabilities)
                 try:
-                    with cancellation.interrupter(process.kill):
-                        exited = wait_for_exit(process, job.timeout_s)
+                    with cancellation.interrupter(run.kill):
+                        exited = run.wait(job.timeout_s)
                 finally:
-                    with suppress(ProcessLookupError, PermissionError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
-                    kill_marked_processes(f"{RUN_TOKEN_ENV}={token}".encode("ascii"))
+                    run.finish()
+                process = run.process
         finally:
-            os.close(watch_fd)
-            os.close(held_fd)
+            for fd in (watch_fd, held_fd):
+                if fd is not None:
+                    os.close(fd)
         duration = time.monotonic() - started
         cancellation.raise_if_cancelled()
         if not exited:
@@ -234,6 +260,13 @@ class PytestRunner:
                 duration_s=duration,
             )
         return _outcome(process.returncode, result_path, output_path, duration)
+
+    def _note_used(self, run: SandboxCapabilities) -> None:
+        """Record the isolation of one run (the weaker one wins; runs may be concurrent,
+        and the assignment is atomic)."""
+        used = self._used
+        if used is None or (used.job_objects and not run.job_objects):
+            self._used = run
 
 
 def _outcome(

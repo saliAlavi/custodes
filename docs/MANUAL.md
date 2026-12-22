@@ -2,10 +2,12 @@
 
 *Quis custodiet ipsos custodes?* Who guards the guards?
 
-A *contract* says what a function must do. Tools can check that the code keeps its contract,
-but nothing checks the contract itself. If it says too little, the code passes every check and
-can still be wrong. Custodes checks the contract: does it say anything, would it catch a wrong
-program, does the code keep it, and does it mean the same as another version of it.
+Tests and contracts guard your code: they are supposed to fail when the code is wrong. But
+nothing checks the guards. A test with no assertion, or with an assertion that is always true,
+stays green whatever the code does. A *contract*, a statement of what a function must do, can
+say so little that every program keeps it. Custodes checks the guards. Would your tests notice
+a bug? Does your contract say anything, would it catch a wrong program, does the code keep it,
+and does it mean the same as another version of it?
 
 This manual is for Python developers. You do not need to know anything about formal
 verification. Each section starts with a situation where something goes wrong, then shows a
@@ -15,8 +17,9 @@ a line `...` marks lines left out, so your terminal shows more than the page.
 [Section 8](#8-reading-a-report) shows one report in full.
 
 **How to read it.** Read [section 1](#1-why-custodes-exists) (two minutes) to see whether you
-need Custodes, then do the [quick start](#2-quick-start) (five minutes). After that, go to what
-you need:
+need Custodes, then do the [quick start](#2-quick-start) (five minutes). If you have tests and
+no contracts, [2.4](#24-check-your-tests) is the place to start. After that, go to what you
+need:
 
 - [section 4](#4-what-custodes-catches) for the problems Custodes finds;
 - [section 6](#6-custodes-with-ai-coding-agents) if an AI agent such as Claude Code writes your
@@ -110,13 +113,13 @@ undecided on a much slower machine; [section 10](#10-common-problems) shows what
 
 | Question | What goes wrong if nobody asks it | Section |
 |---|---|---|
+| Would the tests notice a bug? | A test with no assertion, or one that passes whatever the code returns, stays green while the code is wrong. | [2.4](#24-check-your-tests), [7.6](#76-check-that-your-tests-can-catch-bugs) |
 | Does the contract say anything? | A precondition no input meets, or a postcondition that is always true: every implementation passes. | [4.1](#41-a-precondition-that-no-input-can-meet) to [4.3](#43-clauses-that-contradict-each-other) |
 | Would it catch a wrong program? | The contract accepts wrong code, like `return 0` above. | [4.4](#44-a-contract-too-weak-to-catch-bugs), [4.5](#45-a-contract-that-allows-more-than-one-answer) |
 | Does the code keep it? | The code is wrong on an input that no test tried. | [4.6](#46-code-that-breaks-its-own-contract) |
 | Can a clause crash, or add nothing? | A clause fails on an empty list, or only repeats another clause. | [4.7](#47-clauses-that-can-crash-and-clauses-that-add-nothing) |
 | Do two contracts mean the same? | An old and a new version disagree on an edge case that nobody noticed. | [5.1](#51-did-the-meaning-change-compare-two-specs) |
 | Where is a requirement ambiguous? | Everyone codes a different reading of the same sentence. | [5.2](#52-find-the-ambiguity-in-a-requirement) |
-| Would the tests notice a bug? | A test with no assertion, or one that passes whatever the code returns, stays green while the code is wrong. | [7.6](#76-check-that-your-tests-can-catch-bugs) |
 
 You can run these checks in four ways:
 - from the command line (`custodes audit`, `custodes diff`, `custodes audit-tests`);
@@ -126,6 +129,10 @@ You can run these checks in four ways:
 
 ### 1.4 Who it is for
 
+- **You have tests and want to know whether they are worth anything.** That holds most of all
+  for tests that an AI agent wrote. Custodes finds the tests that cannot fail, and it runs your
+  tests against deliberate bugs to show which ones they would let through
+  ([2.4](#24-check-your-tests)). You need no contracts for this.
 - **You do not write contracts yet.** A contract is a few lines that state a rule, like a test
   that covers every input at once. Custodes proves that the code follows the rule, or gives you
   the exact input where it does not. In [4.6](#46-code-that-breaks-its-own-contract), free
@@ -150,7 +157,7 @@ You can run these checks in four ways:
   ([7.4](#74-specs-written-in-smt-lib2)).
 
 **What Custodes is not.**
-- It does not replace your tests.
+- It does not replace your tests. It tells you whether they would catch a bug.
 - It cannot tell whether a contract is the *right* one for your requirement. It can tell whether
   the contract is empty, weak, consistent, and kept by the code. A contract copied from the code
   passes every check, and only says "the code does what the code does".
@@ -161,17 +168,23 @@ You can run these checks in four ways:
 
 ### 2.1 Install
 
-You need Python 3.11 or newer on Linux. (macOS is untested. On Windows, the checks that run your
-code do not work.)
+You need Python 3.11 or newer, on Linux, macOS or Windows. On macOS and Windows, the code that
+Custodes runs (your implementation, its mutants, your tests) has fewer limits than on Linux. The
+report then says which ones it lacks ([reference 8.1](REFERENCE.md#81-sandbox-modes-by-platform)).
 
 ```bash
 pip install custodes
 ```
 
+**Custodes is not on PyPI yet.** Until its first release is published, install it from GitHub
+instead: `pip install git+https://github.com/saliAlavi/custodes`. The rest of this manual is
+written for the published package.
+
 That is everything this manual needs, except the two features that ask an LLM for help
 ([5.2](#52-find-the-ambiguity-in-a-requirement) and part of
-[7.5](#75-train-and-evaluate-models-that-write-specs)), and pytest for the test-suite example of
-[7.2](#72-check-contracts-while-your-tests-run) (`pip install pytest`). Other ways to install, such
+[7.5](#75-train-and-evaluate-models-that-write-specs)), and pytest, which runs your tests in [2.4](#24-check-your-tests),
+[7.2](#72-check-contracts-while-your-tests-run) and [7.6](#76-check-that-your-tests-can-catch-bugs)
+(`pip install pytest`). Other ways to install, such
 as `uv tool install` or `pipx`, are in [Reference 3.1](REFERENCE.md#31-install).
 
 Every file this manual shows is in the repository, under
@@ -308,6 +321,78 @@ the proof, and every one of the 11 deliberate bugs is caught.
 > against it.
 
 [Section 8](#8-reading-a-report) explains the rest of the report.
+
+### 2.4 Check your tests
+
+You need no contract for this. Say an AI agent wrote three tests for `apply_discount`, and
+pytest passes them all:
+
+<!-- excerpt: docs/examples/test_audit/1_agent_tests/test_pricing.py -->
+```python
+def test_discount_runs():
+    apply_discount(1000, 10)
+
+
+def test_a_bad_percent_is_handled():
+    try:
+        apply_discount(1000, 150)
+    except Exception:
+        pass
+
+
+def test_the_discount_lowers_the_price():
+    assert apply_discount(1000, 10) <= 1000
+```
+
+`custodes audit-tests` reads them without running them:
+
+<!-- cwd: docs/examples/test_audit/1_agent_tests -->
+```console
+$ custodes audit-tests test_pricing.py
+Custodes 0.1.0 audit-tests: 3 tests in 1 file
+
+Findings (2 critical, 1 high, 0 warning, 0 info)
+    CRITICAL (2)
+        CRITICAL  NO_ASSERTIONS  in `test_pricing.py::test_discount_runs`
+...
+        CRITICAL  NO_ASSERTIONS  in
+        `test_pricing.py::test_a_bad_percent_is_handled`
+...
+    HIGH (1)
+        HIGH  BROAD_EXCEPTION_SWALLOW  in
+        `test_pricing.py::test_a_bad_percent_is_handled`
+...
+Verdict: FAILED
+...
+$ echo $?
+1
+```
+
+The first two tests pass whatever `apply_discount` returns. The third one looks fine. To see
+whether it is, give Custodes the code under test with `--target`. Custodes then changes the code
+in small ways, one at a time (each changed copy is a *mutant*), and runs the tests against each
+one. Here the first two tests have been fixed to assert on real results:
+
+<!-- cwd: docs/examples/test_audit/2_real_asserts -->
+```console
+$ custodes audit-tests test_pricing.py --target pricing.py
+...
+        score: 0.74 (17 killed, 6 survived, 0 unknown of 23 mutants) is below
+        the minimum 0.85
+        Surviving mutants (5 of 6)
+            M003 [relational] line 3: `percent < 0` -> `percent <= 0`
+...
+Verdict: FAILED
+...
+```
+
+Six mutants *survived*: the tests still pass with those bugs in the code. With `percent <= 0`, a
+0% discount raises an error, and no test tries 0. [Section 7.6](#76-check-that-your-tests-can-catch-bugs)
+adds the missing tests until every mutant is caught. It also shows how to run this in CI on
+only what a pull request changed, and how an AI agent uses it to check its own tests.
+
+> **In short:** a green test suite proves only that the tests pass. `custodes audit-tests`
+> shows the tests that cannot fail, and the bugs that the rest would let through.
 
 ## 3. Contracts in five minutes
 
@@ -1664,12 +1749,13 @@ virtual environment active (`source .venv/bin/activate`, then `claude`), or writ
 The first time Claude runs `custodes audit`, Claude Code asks for your permission. To stop it
 asking, choose the option that allows the command from then on, or allow it in
 `.claude/settings.json` with
-`"permissions": {"allow": ["Bash(custodes audit *)", "Bash(custodes diff *)"]}`.
+`"permissions": {"allow": ["Bash(custodes audit *)", "Bash(custodes audit-tests *)",
+"Bash(custodes diff *)"]}`.
 
 **2. Project instructions.** At the start of each session, Claude Code reads `CLAUDE.md` at the
 root of your project. Add rules like these, from
 [`project_instructions.md`](examples/agent/project_instructions.md), to tell Claude how you want
-contracts handled:
+contracts and tests handled:
 
 <!-- file: docs/examples/agent/project_instructions.md -->
 ```markdown
@@ -1692,6 +1778,18 @@ contracts handled:
   reports between the old version (`git show HEAD:<file>`) and the new one.
 - `UNKNOWN` is not a pass, and `VERIFIED_BOUNDED` means tested, not proved. Tell me which
   result you got.
+
+## Tests (Custodes)
+
+- After you write or change tests, audit them with
+  `custodes audit-tests <test files> --target <the code they test>` and fix what the Verdict
+  lists. Repeat until the audit passes.
+- Kill a surviving mutant with a test whose expected value differs between the original and
+  the mutant, on an input where the two disagree. Take the expected value from the
+  requirement, not from running the code.
+- Never add an assertion that holds whatever the code does (`is not None`, `isinstance`, a
+  loose bound), and never delete, skip or loosen a test, or mock the code under test, to make
+  the audit pass. If a mutant cannot be killed, tell me why.
 ```
 
 The rules ask for a kill score of 1.0, stricter than CI's default of 0.85: at 0.85, a few
@@ -1702,17 +1800,21 @@ instructions in `AGENTS.md` for other agents: Claude Code reads that file only w
 **3. The hook.** [6.5](#65-make-the-audit-automatic-with-a-hook) shows it: a script that audits
 each file Claude edits and shows Claude the report when the audit fails.
 
-**Optional: the Custodes plugin.** It adds two things to Claude Code:
+**Optional: the Custodes plugin.** It adds three things to Claude Code:
 
+- a *skill*, `/custodes:audit-tests`. It tells Claude to audit the tests it writes or changes,
+  before it says they are done, and to kill surviving mutants with real tests, never with
+  trivial assertions;
 - a *skill*, `/custodes:audit-specs`: instructions that tell Claude when to audit a contract, how
   to read the results, in which order to fix them, and never to weaken a contract to make it
-  pass. Claude can load it by itself when a task involves contracts, and you can type
-  `/custodes:audit-specs` to load it yourself;
-- an *MCP server* with four Custodes tools that Claude can call directly
+  pass. Claude loads a skill by itself when a task calls for it, and you can type its name to
+  load it yourself;
+- an *MCP server* with five Custodes tools that Claude can call directly
   ([6.3](#63-the-agents-loop-audit-fix-repeat)). MCP (Model Context Protocol) is a standard way
-  for AI coding tools to call outside tools. The tools audit a module that Claude sends as text,
-  in a scratch directory, so they cannot import your project's other modules: for files of your
-  project, the command above is the one to use.
+  for AI coding tools to call outside tools. `audit_tests` audits test files of your project in
+  place. The four contract tools audit a module that Claude sends as text, in a scratch
+  directory, so they cannot import your project's other modules: for files of your project,
+  the command above is the one to use.
 
 To install it, type in Claude Code:
 
@@ -1727,7 +1829,10 @@ and needs no API key. The plugin starts it with `uvx`, so it needs
 PyPI into an environment of its own (not your project's); after that, it works offline. The
 plugin has been installed from a local copy of the repository; installing it from GitHub and
 using it in a Claude Code session have not been tested yet. If it does not work, everything else
-in this chapter still does.
+in this chapter still does. Until Custodes is on PyPI, that first download fails, so the
+server does not start, but the skills work. Add the server from GitHub instead:
+`claude mcp add --transport stdio --scope user custodes -- uvx --from
+git+https://github.com/saliAlavi/custodes custodes mcp`.
 
 Without the plugin, you can add only the server:
 `claude mcp add --transport stdio --scope project custodes -- custodes mcp`. This writes it to
@@ -1782,7 +1887,7 @@ catch every mutant (a mutation kill score, MKS, of 1.0). Here it audits the agen
 <!-- cwd: docs/examples/agent -->
 ```console
 $ python call_audit.py 1_first_try/withdraw.py
-tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
+tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr, audit_tests
 passed: False
 next_steps: 4
 ...
@@ -2036,12 +2141,12 @@ Nothing in Custodes is specific to Claude Code. Any agent can use it in one of t
 - **Run the command.** An agent that can run shell commands can run `custodes audit <file>`. The
   exit code is the answer: 0 passed, 1 failed, 2 the audit could not run. The report explains
   why, and `--format json` gives `passed` and `failure_reasons` in a form that is easy to parse.
-- **Call the MCP tools.** Any tool that starts local MCP servers can use the four tools of
+- **Call the MCP tools.** Any tool that starts local MCP servers can use the five tools of
   [6.3](#63-the-agents-loop-audit-fix-repeat): the server is the command `custodes mcp`. Tools
   that read the common `mcpServers` JSON format take the entry in
   [`mcp.json`](examples/agent/mcp.json). A desktop app such as Claude Desktop or Cursor may not
-  see your shell's `PATH`, so give it the absolute path of `custodes`. On Windows, the three
-  tools that run code do not work.
+  see your shell's `PATH`, so give it the absolute path of `custodes`. On macOS and Windows, the
+  tools that run code run it with fewer limits; the result's `sandbox` field says which.
 - **Give it the rules.** Put the rules of
   [`project_instructions.md`](examples/agent/project_instructions.md) into the file your agent
   reads for project instructions, such as `AGENTS.md`.
@@ -2338,7 +2443,8 @@ The same checks fit wherever you work:
 - from your own Python code;
 - on SMT-LIB2 specs;
 - in machine-learning experiments;
-- on the tests themselves.
+- on the tests themselves;
+- on contracts written with icontract or deal.
 
 Each section shows the setup and one real run.
 
@@ -2455,8 +2561,31 @@ scanning (which must be enabled for the repository), and then fails the job if t
 failing pull request therefore still gets its alerts. No API key is needed. Under `with:`, add
 `args: --min-mks 1.0` for a stricter kill score, or `upload-sarif: "false"` without code scanning.
 To pin the action to a commit, as `actions/checkout` is here, put its SHA in place of `v0.1.0`. In
-another CI system, run `custodes audit <paths>` and let the exit code fail the job. The action has
-been tested locally but has not yet run on GitHub.
+another CI system, run `custodes audit <paths>` and let the exit code fail the job. Custodes' own
+CI runs the action on every push.
+
+**Gate only what the pull request changes.** On a code base that already has weak contracts or
+tests, a gate over everything stays red until all of them are fixed, so nobody turns it on.
+`--base` audits only the files a branch changed since it left the target branch, committed or
+not, and `--changed-only` does the same against your last commit, before you push. Run it inside
+the repository:
+
+<!-- not-run: needs a git repository with a branch, and the manual runs no git commands -->
+```console
+$ custodes audit billing --base origin/main
+Custodes 0.1.0: 1 function audited in 1 file
+files: billing/late_fee.py
+changes: 1 changed file audited, 1 unchanged skipped (compared with origin/main at 3f2c9a1b7d40)
+...
+```
+
+`refund.py` did not change, so it was skipped, and the gate judges `late_fee.py` alone. When the
+branch touches no audited file, the verdict is `NO_TARGETS` with exit code 0: there is nothing
+to gate, and the report says so rather than `PASSED`. A ref that does not exist stops the
+command with exit code 2. In the action, add `base-ref: origin/main` under `with:` (in a
+pull-request workflow, `origin/` and the pull request's base branch), and check out the history
+with `fetch-depth: 0` under the checkout step's `with:`. `mode: both` runs `custodes audit-tests`
+([7.6](#76-check-that-your-tests-can-catch-bugs)) on your tests in the same step.
 
 The action installs Custodes in an environment of its own. The code it audits can import the
 standard library, `custodes` and your repository's own files, but not your project's other
@@ -2895,6 +3024,42 @@ access control, scheduling, algorithms and data validation). `custodes bench --e
 scores all of it: every gold spec scores 1.0 and all 75 traps are caught. It took about 90
 seconds here, running 4 tasks at a time; `custodes bench` without the traps took about 30.
 
+**Keep a record of a run.** `--report-md` also writes the run as a Markdown report, which
+you can attach to a paper, a pull request or an issue. It counts the *failure modes* (how
+each spec or test suite falls short), lists every task, shows surviving mutants as diffs,
+and records what reproduces the run: the versions of Custodes, Python, Z3 and pytest, the
+seed, the limits, and the command. It contains no timings, so the same run gives the same
+report. Only its time changes, and `SOURCE_DATE_EPOCH` fixes that too:
+
+<!-- cwd: docs/examples/rlvr -->
+```console
+$ SOURCE_DATE_EPOCH=0 custodes bench --suite withdraw_suite.jsonl --evaluate-traps \
+    --report-md benchmark-report.md
+...
+Verdict: PASS
+```
+
+<!-- excerpt: docs/examples/rlvr/benchmark-report.md -->
+```markdown
+| Failure mode | Gold specs | Traps | Meaning |
+|---|---:|---:|---|
+| `VACUOUS_PRECONDITION` | 0 | 0 | no input satisfies the preconditions |
+| `TAUTOLOGICAL_POSTCONDITION` | 0 | 1 | the postconditions accept every result |
+| `WEAK_SPEC` | 0 | 2 | the spec accepts wrong implementations (MKS below the minimum) |
+...
+| `IMPL_VIOLATION` | 0 | 1 | the correct reference implementation breaks the spec |
+| `POSTCONDITION_DISAGREEMENT` | 0 | 2 | the postconditions differ from the gold spec's |
+| *scored* | 1 | 3 | |
+```
+
+Read it as: the gold spec shows no failure mode, and each trap shows the ones it was planted
+with. The weak trap accepts wrong implementations (`WEAK_SPEC`). The inequivalent one also
+rejects the correct implementation (`IMPL_VIOLATION`). A suite can also hold *test-suite
+tasks*: a small module, its tests, and the flaws planted in them. The report then counts the
+test failure modes too (`NO_ASSERTIONS`, `TAUTOLOGICAL_ASSERTION`, `OVER_MOCKED_TEST`, ...).
+`custodes bench --suite regression --evaluate-traps` runs the suite Custodes ships for this:
+2 spec tasks and 5 test-suite tasks. It runs offline, in under two minutes.
+
 **Score a model.** With a model's API key, `custodes bench --model` asks the model for specs and
 scores them. It needs the `llm` extra and network access, so it is not run here:
 
@@ -3145,6 +3310,74 @@ is then listed as suppressed and does not fail the verdict.
 
 Details: [Reference 7.3](REFERENCE.md#73-custodes-audit-tests-tests_path) and
 [Reference 6.4](REFERENCE.md#64-every-finding-kind).
+
+### 7.7 Contracts written with icontract or deal
+
+**The situation.** Your code base already has contracts, written with
+[icontract](https://github.com/Parquery/icontract) or [deal](https://github.com/life4/deal),
+and nobody will rewrite hundreds of decorators to try another tool. Those contracts can be just
+as empty or weak as any other. `--libraries` makes Custodes read them where they are.
+
+**Try it.** `shipping.py` uses deal. Its postcondition, `cost >= 300`, is true, but it says
+little about what the function must return:
+
+<!-- file: docs/examples/libraries/shipping.py -->
+```python
+import deal
+
+
+@deal.pre(lambda weight_kg, distance_km: weight_kg > 0 and distance_km > 0)
+@deal.post(lambda cost: cost >= 300)
+def shipping_cost(weight_kg: int, distance_km: int) -> int:
+    """300 cents, plus 2 cents per kg and 1 cent per km beyond the first 100 km."""
+    return 300 + 2 * weight_kg + max(0, distance_km - 100)
+```
+
+By default Custodes reads only its own decorators, and it says what it left out:
+
+<!-- cwd: docs/examples/libraries -->
+```console
+$ custodes audit shipping.py
+Custodes 0.1.0: 0 functions audited in 1 file
+files: shipping.py
+Not audited: 1 function with deal contracts, which are read only with
+`--libraries deal`.
+...
+$ custodes audit shipping.py --libraries deal
+Custodes 0.1.0: 1 function audited in 1 file
+...
+Contract
+    requires weight_kg > 0 and distance_km > 0
+    ensures  result >= 300
+...
+Mutation analysis (symbolic): MKS 0.05 (1/19) is below the threshold 0.85
+...
+Verdict: FAILED
+    - `shipping_cost`: mutation kill score 0.05 is below the minimum 0.85
+$ echo $?
+1
+```
+
+The lambdas became the clauses under `Contract`, and from there every check runs as in the
+rest of this guide. Here 18 of 19 deliberate bugs pass the contract, such as a function that
+charges 1 cent more ([4.4](#44-a-contract-too-weak-to-catch-bugs) shows how to strengthen a
+contract). `--libraries icontract,deal` reads both libraries.
+
+Custodes reads a lambda without running it, so the library does not need to be installed for
+the contract to be read. To run the code (to cross-check a proof, or for code outside the
+symbolic subset), the library must be installed where Custodes runs. Without it, the report
+says the cross-check could not run (`PROOF_UNCHECKED`, "No module named 'deal'"). A contract
+Custodes cannot read is a CRITICAL `UNSUPPORTED_SPEC` finding for that function, which then is
+not audited at all, never partly. That includes:
+- a condition that is not a lambda;
+- `OLD` values;
+- `@deal.raises`.
+
+> **In short:** `--libraries deal` or `--libraries icontract` audits the contracts you already
+> have, without changing a line.
+
+Details: [Reference 5.5](REFERENCE.md#55-contracts-written-with-icontract-or-deal) (which
+decorators are read, and how).
 
 ## 8. Reading a report
 

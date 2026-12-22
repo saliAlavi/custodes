@@ -9,11 +9,17 @@ Protocol (version :data:`PROTOCOL_VERSION`)
 --------------------------------------------
 stdin, one JSON document::
 
-    {"protocol": 1, "timeout_s": float, "load_timeout_s": float, "memory_mb": int,
-     "cpu_s": int, "scratch_dir": str,
+    {"protocol": 2, "timeout_s": float, "load_timeout_s": float,
+     "memory_mb": int | null, "cpu_s": int | null, "alarm": "signal" | "thread",
+     "scratch_dir": str,
      "jobs": [{"job": int, "module_source": str, "function_name": str,
                "module_path": str | null, "inputs": [{"<param>": <wire value>, ...}, ...],
                "max_timeouts": int | null, "timeouts": int}]}
+
+``memory_mb`` and ``cpu_s`` are the address-space and CPU-time limits, ``null``
+where the sandbox mode has none (:mod:`custodes.runtime.capabilities`); ``alarm``
+says how calls are interrupted at their time limit (``setitimer``, or a timer
+thread where the platform has no ``setitimer``).
 
 ``max_timeouts`` (optional) stops a job once that many of its calls have timed
 out, counting the ``timeouts`` of earlier workers; its remaining inputs get the
@@ -91,21 +97,25 @@ Isolation inside the worker: user code runs with real text streams as
 (write to ``/dev/null``), configured like the process's own standard streams
 (encoding, errors, buffering, ``.buffer``, ``.fileno()``) and fresh for every
 job; file descriptor 1 is redirected to ``/dev/null`` too (the protocol uses a
-private duplicate of the original fd 1).  User code runs under
-``RLIMIT_AS``/``RLIMIT_CPU`` limits and without core dumps.  Every module load
-and every call runs under a ``setitimer`` timeout; a call that cannot be
+private duplicate of the original fd 1).  User code runs under the
+``RLIMIT_AS``/``RLIMIT_CPU`` limits the request gives (POSIX) and without core
+dumps.  Every module load and every call runs under a time limit: ``setitimer``
+with ``alarm="signal"``, or, with ``alarm="thread"``, a timer thread that
+interrupts the main thread (:func:`_thread.interrupt_main`), which reaches Python
+code between bytecodes but not a blocking system call.  A call that cannot be
 interrupted (blocked in C code) is ended by a ``faulthandler`` watchdog that
-exits the worker, which the parent reports as a crash of that job.
+exits the worker, which the parent reports as a time-out of that call.
 
 Isolation from user code: what the worker does between user calls -- decoding
 inputs, serialising results, writing protocol lines, the time limits, the
 watchdog, the user streams and the recursion limit -- uses only functions bound
 when this module is imported: C functions of the standard library (the
 protocol's JSON encoder is ``_json.make_encoder``, built once; handlers are set
-with ``_signal.signal``) and the worker's own code, which resolves builtins in a
+with ``_signal.signal``; the timer thread uses :mod:`_thread`) and the worker's own code, which resolves builtins in a
 private snapshot of :mod:`builtins`.  So user code that monkeypatches the
 standard library or rebinds builtins (``json.dumps = ...``,
-``builtins.int = str``, ``time.monotonic = ...``, ``signal.setitimer = ...``)
+``builtins.int = str``, ``time.monotonic = ...``, ``signal.setitimer = ...``,
+``threading.Thread = ...``)
 cannot corrupt the protocol or a result.  The per-job setup (scratch files,
 ``sys.path``, importing the next module) also calls only functions bound at
 import, but Python's own import machinery still sees builtins a previous job
@@ -124,6 +134,7 @@ import os
 import re
 import sys
 from _random import Random as _CRandom
+from _thread import allocate_lock, interrupt_main, start_new_thread
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from faulthandler import dump_traceback_later
@@ -133,18 +144,21 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import BufferedReader, BufferedWriter, FileIO, RawIOBase, TextIOWrapper
 from os import chdir, makedirs
 from os.path import abspath, basename, dirname, isabs, isfile, join, normcase, splitext
-from signal import ITIMER_REAL, SIGALRM, setitimer  # setitimer is the C function itself
+from signal import SIGINT
 from sys import getrecursionlimit, setrecursionlimit
 from time import monotonic
 from types import FrameType, ModuleType
-from typing import IO, Any, Literal, NoReturn, cast
+from typing import IO, Any, Literal, NoReturn, Protocol, cast
+
+if sys.platform != "win32":
+    from signal import ITIMER_REAL, SIGALRM, setitimer  # setitimer is the C function itself
 
 # Functions defined below resolve builtins in this private snapshot, taken before
 # any user code runs: user code that rebinds ``builtins.int`` or ``builtins.len``
 # changes what *it* sees, not what the worker's serialisation and protocol use.
 globals()["__builtins__"] = dict(vars(builtins))
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 """Version of the stdin/stdout protocol shared with :mod:`custodes.runtime.sandbox`."""
 
 TARGET_MODULE_NAME = "__custodes_target__"
@@ -187,7 +201,9 @@ _MIB = 1024 * 1024
 _DEVNULL = os.devnull
 _INIT_FILE = "__init__.py"
 _INFINITY = math.inf
-_SIGALRM = int(SIGALRM)
+_SIGINT = int(SIGINT)
+_LOCK_TIMEOUT_MAX_S = 86_400.0
+"""Longest single timed lock wait of the timer thread (locks take at most about 49 days)."""
 
 WireValue = Any
 """A JSON-compatible tree produced by :func:`encode_value` (typed loosely on purpose)."""
@@ -569,28 +585,39 @@ def _release_frames(exc: BaseException) -> None:
             pending.extend(current.exceptions)
 
 
-class _Alarm:
-    """Runs a thunk under ``setitimer(ITIMER_REAL)`` and classifies how it ended.
+class _ThreadAlarm:
+    """Runs a thunk under a time limit that a timer thread enforces.
 
-    The handler raises only while :attr:`active` is set, and the timer repeats
-    every :data:`_TIMER_REPEAT_S` seconds after the deadline, so user code that
-    swallows the first timeout is interrupted again.  Once the deadline has
+    At the deadline the thread interrupts the main thread
+    (:func:`_thread.interrupt_main` with ``SIGINT``, whose handler raises
+    :class:`_CallTimeout`), and again every :data:`_TIMER_REPEAT_S` seconds until the
+    attempt ends, so user code that swallows the first timeout is interrupted again.
+    Each attempt has its own ticket, and the handler raises only for the interrupt of
+    the attempt that is running, so a timer thread that is late cannot interrupt the
+    next one.  The interrupt reaches Python code between bytecodes; a call blocked in
+    a system call or in C code is ended by the watchdog instead.  Once the deadline has
     passed the attempt is a timeout, however the thunk ended afterwards.
+
+    Works on every platform (the only alarm on Windows, which has no ``setitimer``).
     """
 
     def __init__(self) -> None:
         self.active = False
         self.fired = False
+        self._ticket: object = None
+        self._rung: object = None
 
-    def _on_alarm(self, signum: int, frame: FrameType | None) -> None:
-        if self.active:
+    def _on_interrupt(self, signum: int, frame: FrameType | None) -> None:
+        if self.active and self._rung is self._ticket:
             self.fired = True
             raise _CallTimeout
 
     def run(self, thunk: Callable[[], object], seconds: float) -> _Attempt:
         """Run ``thunk`` with a ``seconds`` time limit; never raises."""
+        done = allocate_lock()
+        done.acquire()
         try:
-            return self._attempt(thunk, seconds)
+            return self._attempt(thunk, seconds, done)
         except _CallTimeout:
             # Delivered between the end of the thunk and deactivation: the
             # deadline had passed, so this is a timeout.
@@ -603,34 +630,149 @@ class _Alarm:
             return _Attempt("error", error=type(exc).__name__)
         finally:
             self.active = False
-            setitimer(ITIMER_REAL, 0)
+            if done.locked():
+                done.release()
 
-    def _attempt(self, thunk: Callable[[], object], seconds: float) -> _Attempt:
-        _set_signal_handler(_SIGALRM, self._on_alarm)
+    def _attempt(self, thunk: Callable[[], object], seconds: float, done: Any) -> _Attempt:
+        _set_signal_handler(_SIGINT, self._on_interrupt)
         self.fired = False
+        ticket = object()
+        self._ticket = ticket
         self.active = True
         value: object = None
         error: str | None = None
         try:
-            setitimer(ITIMER_REAL, seconds, _TIMER_REPEAT_S)
+            # No timer thread could be started (out of memory or threads): the
+            # watchdog still ends a call that runs too long.
+            with _Suppress(RuntimeError, MemoryError):
+                start_new_thread(self._ring, (ticket, done, seconds))
             value = self._invoke(thunk)
         except BaseException as exc:
             self.active = False
             _release_frames(exc)
             error = describe_exception(exc)
         self.active = False
-        setitimer(ITIMER_REAL, 0)
         if self.fired:
             return _Attempt("timeout")
         if error is not None:
             return _Attempt("error", error=error)
         return _Attempt("ok", value=value)
 
+    def _ring(self, ticket: object, done: Any, seconds: float) -> None:
+        """The timer thread: wait for the deadline, then interrupt until the attempt ends."""
+        deadline = monotonic() + seconds
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            if done.acquire(True, min(remaining, _LOCK_TIMEOUT_MAX_S)):
+                return
+        while self.active and self._ticket is ticket:
+            self._rung = ticket
+            interrupt_main(SIGINT)
+            if done.acquire(True, _TIMER_REPEAT_S):
+                return
+
     def _invoke(self, thunk: Callable[[], object]) -> object:
         try:
             return thunk()
         finally:
             self.active = False
+
+
+class _Suppress:
+    """``contextlib.suppress`` without importing :mod:`contextlib` into the worker."""
+
+    def __init__(self, *kinds: type[BaseException]) -> None:
+        self._kinds = kinds
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: type[BaseException] | None, *_: object) -> bool:
+        return kind is not None and issubclass(kind, self._kinds)
+
+
+if sys.platform != "win32":
+    _SIGALRM = int(SIGALRM)
+
+    class _SignalAlarm:
+        """Runs a thunk under ``setitimer(ITIMER_REAL)`` and classifies how it ended.
+
+        The handler raises only while :attr:`active` is set, and the timer repeats
+        every :data:`_TIMER_REPEAT_S` seconds after the deadline, so user code that
+        swallows the first timeout is interrupted again.  Once the deadline has
+        passed the attempt is a timeout, however the thunk ended afterwards.  The
+        signal also interrupts a blocking system call (a sleep, a read).
+        """
+
+        def __init__(self) -> None:
+            self.active = False
+            self.fired = False
+
+        def _on_alarm(self, signum: int, frame: FrameType | None) -> None:
+            if self.active:
+                self.fired = True
+                raise _CallTimeout
+
+        def run(self, thunk: Callable[[], object], seconds: float) -> _Attempt:
+            """Run ``thunk`` with a ``seconds`` time limit; never raises."""
+            try:
+                return self._attempt(thunk, seconds)
+            except _CallTimeout:
+                # Delivered between the end of the thunk and deactivation: the
+                # deadline had passed, so this is a timeout.
+                self.active = False
+                return _Attempt("timeout")
+            except BaseException as exc:
+                # Only reachable if rendering the user's exception itself failed
+                # (e.g. MemoryError while memory is exhausted).
+                self.active = False
+                return _Attempt("error", error=type(exc).__name__)
+            finally:
+                self.active = False
+                setitimer(ITIMER_REAL, 0)
+
+        def _attempt(self, thunk: Callable[[], object], seconds: float) -> _Attempt:
+            _set_signal_handler(_SIGALRM, self._on_alarm)
+            self.fired = False
+            self.active = True
+            value: object = None
+            error: str | None = None
+            try:
+                setitimer(ITIMER_REAL, seconds, _TIMER_REPEAT_S)
+                value = self._invoke(thunk)
+            except BaseException as exc:
+                self.active = False
+                _release_frames(exc)
+                error = describe_exception(exc)
+            self.active = False
+            setitimer(ITIMER_REAL, 0)
+            if self.fired:
+                return _Attempt("timeout")
+            if error is not None:
+                return _Attempt("error", error=error)
+            return _Attempt("ok", value=value)
+
+        def _invoke(self, thunk: Callable[[], object]) -> object:
+            try:
+                return thunk()
+            finally:
+                self.active = False
+
+
+class _AlarmLike(Protocol):
+    def run(self, thunk: Callable[[], object], seconds: float) -> _Attempt: ...
+
+
+def _make_alarm(kind: str) -> _AlarmLike:  # noqa: RET503 - _fail() does not return
+    """The alarm ``kind`` names (``"signal"`` or ``"thread"``; ``"signal"`` needs POSIX)."""
+    if kind == "thread":
+        return _ThreadAlarm()
+    if sys.platform != "win32":
+        return _SignalAlarm()
+    else:  # noqa: RET505 - both branches are platform-guarded for mypy
+        _fail("alarm 'signal' needs setitimer, which Windows does not have")
 
 
 class _Watchdog:
@@ -777,34 +919,35 @@ def _protocol_stream() -> IO[str]:
 
 
 def _lower_limit(kind: int, soft: int, hard: int) -> None:
-    import resource
-
-    _, current_hard = resource.getrlimit(kind)
-    if current_hard != resource.RLIM_INFINITY:
-        hard = min(hard, current_hard)
-    resource.setrlimit(kind, (min(soft, hard), hard))
-
-
-def _apply_limits(memory_mb: int, cpu_s: int) -> None:
-    """Limit address space and CPU time and disable core dumps (best effort).
-
-    A limit the platform cannot represent (too large for ``setrlimit``) is
-    left as it is: it would not restrict anything.
-    """
-    try:
+    if sys.platform != "win32":
         import resource
-    except ImportError:  # pragma: no cover - non-POSIX platform
-        return
-    limits = (
-        (resource.RLIMIT_CORE, 0, 0),
-        (resource.RLIMIT_CPU, cpu_s, cpu_s + _CPU_HARD_EXTRA_S),
-        (resource.RLIMIT_AS, memory_mb * _MIB, memory_mb * _MIB),
-    )
-    for kind, soft, hard in limits:
-        try:
-            _lower_limit(kind, soft, hard)
-        except (ValueError, OSError, OverflowError):
-            continue
+
+        _, current_hard = resource.getrlimit(kind)
+        if current_hard != resource.RLIM_INFINITY:
+            hard = min(hard, current_hard)
+        resource.setrlimit(kind, (min(soft, hard), hard))
+
+
+def _apply_limits(memory_mb: int | None, cpu_s: int | None) -> None:
+    """Disable core dumps and apply the limits given (POSIX; best effort).
+
+    ``None`` leaves that limit as it is.  A limit the platform cannot represent
+    (too large for ``setrlimit``) is left as it is too: it would not restrict
+    anything.
+    """
+    if sys.platform != "win32":
+        import resource
+
+        limits = [(resource.RLIMIT_CORE, 0, 0)]
+        if cpu_s is not None:
+            limits.append((resource.RLIMIT_CPU, cpu_s, cpu_s + _CPU_HARD_EXTRA_S))
+        if memory_mb is not None:
+            limits.append((resource.RLIMIT_AS, memory_mb * _MIB, memory_mb * _MIB))
+        for kind, soft, hard in limits:
+            try:
+                _lower_limit(kind, soft, hard)
+            except (ValueError, OSError, OverflowError):
+                continue
 
 
 def _line(message: Mapping[str, object]) -> str:
@@ -831,6 +974,7 @@ class _Settings:
     timeout_s: float
     load_timeout_s: float
     scratch_dir: str
+    alarm: str = "signal"
 
 
 def _normalised(path: str) -> str:
@@ -883,7 +1027,7 @@ class _JobRunner:
     def __init__(self, settings: _Settings, watchdog: _Watchdog) -> None:
         self._settings = settings
         self._watchdog = watchdog
-        self._alarm = _Alarm()
+        self._alarm = _make_alarm(settings.alarm)
         self._stdio = _StdioStyle.current()
         self._streams: _UserStreams | None = None
         self._base_path = list(sys.path)
@@ -1072,12 +1216,15 @@ def _fail(message: str) -> NoReturn:
 
 def _address_space_in_use() -> int | None:
     """Bytes of virtual address space the process uses now (Linux only, else ``None``)."""
-    try:
-        with open("/proc/self/statm", encoding="ascii") as handle:
-            pages = int(handle.read().split()[0])
-    except (OSError, ValueError, IndexError):
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/statm", encoding="ascii") as handle:
+                pages = int(handle.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+        return pages * os.sysconf("SC_PAGE_SIZE")
+    else:  # pragma: no cover  # noqa: RET505 - both branches are platform-guarded for mypy
         return None
-    return pages * os.sysconf("SC_PAGE_SIZE")
 
 
 def _invalidate_import_caches() -> None:
@@ -1117,8 +1264,10 @@ def main() -> int:
         timeout_s=float(request["timeout_s"]),
         load_timeout_s=float(request["load_timeout_s"]),
         scratch_dir=str(request["scratch_dir"]),
+        alarm=str(request["alarm"]),
     )
-    memory_mb = int(request["memory_mb"])
+    memory_mb = None if request["memory_mb"] is None else int(request["memory_mb"])
+    cpu_s = None if request["cpu_s"] is None else int(request["cpu_s"])
     protocol = _protocol_stream()
     # Finish the worker's own lazy imports before the memory limit applies.
     _invalidate_import_caches()
@@ -1128,12 +1277,12 @@ def main() -> int:
     watchdog = _Watchdog(log)
     runner = _JobRunner(settings, watchdog)
     in_use = _address_space_in_use()
-    if in_use is not None and memory_mb * _MIB <= in_use:
+    if in_use is not None and memory_mb is not None and memory_mb * _MIB <= in_use:
         _fail(
             f"exec_memory_mb={memory_mb} is below the address space the worker already uses "
             f"before running user code ({math.ceil(in_use / _MIB)} MB)"
         )
-    _apply_limits(memory_mb, int(request["cpu_s"]))
+    _apply_limits(memory_mb, cpu_s)
     _emit(protocol, {"t": "ready"})
 
     def report(message: Mapping[str, object]) -> None:

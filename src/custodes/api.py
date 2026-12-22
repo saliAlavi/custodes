@@ -49,7 +49,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar
 
 from custodes import __version__
-from custodes.adapters.base import ADAPTER_REGISTRY, AdapterResult, SpecAdapter, adapter_for
+from custodes.adapters.base import (
+    ADAPTER_REGISTRY,
+    AdapterOptions,
+    AdapterResult,
+    SpecAdapter,
+    adapter_for,
+)
 from custodes.adapters.python_adapter import PythonAdapter, load_python_source
 from custodes.adapters.smtlib_adapter import SmtLibAdapter
 from custodes.bench.reward import (
@@ -66,6 +72,7 @@ from custodes.bench.reward import (
 )
 from custodes.bench.schema import RewardBreakdown
 from custodes.cancellation import check_cancelled
+from custodes.changes import ChangedFiles
 from custodes.config import DEFAULT_CONFIG, AuditConfig
 from custodes.engines.equivalence import check_equivalence, cluster_specs
 from custodes.engines.mutation import audit_mutations
@@ -77,6 +84,7 @@ from custodes.errors import (
     SpecParseError,
     UnsupportedExpressionError,
 )
+from custodes.ir.module_scope import ContractLibrary
 from custodes.ir.parser import build_spec, parse_signature
 from custodes.ir.schema import FunctionUnit, Implementation, SourceSpan, SpecIR
 from custodes.reporting.models import (
@@ -84,6 +92,7 @@ from custodes.reporting.models import (
     AuditReport,
     AuditTestsReport,
     CandidateSpec,
+    ChangeReport,
     ClusteringReport,
     DisambiguationReport,
     EquivalenceReport,
@@ -96,6 +105,7 @@ from custodes.reporting.models import (
     VacuityReport,
     VerificationReport,
     VerificationStatus,
+    sandbox_report,
 )
 from custodes.runtime.base import FunctionExecutor, SuiteRunner
 from custodes.runtime.pytest_runner import PytestRunner
@@ -134,7 +144,7 @@ SOURCE_WITHOUT_PATH = "<source>"
 GENERATION_ERROR = GATE_GENERATION_ERROR
 """``CandidateSpec.rejection_reason`` code of a sample the generator could not use."""
 
-_ADAPTERS: dict[str, Callable[[], SpecAdapter]] = {
+_ADAPTERS: dict[str, Callable[[AdapterOptions], SpecAdapter]] = {
     "python": PythonAdapter,
     "smtlib": SmtLibAdapter,
 }
@@ -240,6 +250,7 @@ def audit_paths(
     config: AuditConfig = DEFAULT_CONFIG,
     fn_name: str | None = None,
     executor: FunctionExecutor | None = None,
+    changed: ChangedFiles | None = None,
 ) -> AuditReport:
     """Audit every spec'd function in the given files and directories.
 
@@ -260,6 +271,10 @@ def audit_paths(
         fn_name: Audit only functions with this name (in every file).
         executor: Sandbox shared by all functions (``SubprocessExecutor(config)``
             when ``None``).
+        changed: An incremental run (:func:`custodes.changes.changed_files`): only the
+            files among ``paths`` that changed are read; the others are counted in
+            :attr:`AuditReport.changes` as skipped.  A path that does not exist is still a
+            load error.
 
     Returns:
         The report: ``files`` lists every file an adapter read, also those
@@ -275,13 +290,20 @@ def audit_paths(
     """
     executor = executor if executor is not None else SubprocessExecutor(config)
     collected = _Collected(fn_name)
+    audited: list[str] = []
+    skipped = 0
     for file, explicit in _files(paths, collected):
         problem = _stat_problem(file) if explicit else None
         if problem is not None:
             collected.add_problem(str(file), problem)
             continue
+        if changed is not None:
+            if not changed.contains(file):
+                skipped += 1
+                continue
+            audited.append(str(file))
         try:
-            result = adapter_for(file).load_path(file)
+            result = adapter_for(file, _options(config)).load_path(file)
         except AdapterError as exc:
             collected.add_problem(str(file), str(exc))
             continue
@@ -293,7 +315,11 @@ def audit_paths(
                 f"no spec'd function `{fn_name}` in {where}", path=None, line=None, function=fn_name
             )
         )
-    return _report(collected, config, executor)
+    report = _report(collected, config, executor)
+    if changed is None:
+        return report
+    changes = ChangeReport.of(changed.base, changed.merge_base, audited, skipped)
+    return report.model_copy(update={"changes": changes})
 
 
 def audit_tests(
@@ -310,6 +336,7 @@ def audit_tests(
     memory_mb: int | None = 4096,
     project_root: Path | str | None = None,
     runner: SuiteRunner | None = None,
+    changed: ChangedFiles | None = None,
 ) -> AuditTestsReport:
     """Audit a pytest/unittest test suite (``custodes audit-tests``, ADR 0022).
 
@@ -339,6 +366,11 @@ def audit_tests(
             ``pytest.ini`` or ``tox.ini``, else the current directory).
         runner: Runs the tests (a :class:`PytestRunner` built from ``python``, ``jobs`` and
             ``memory_mb`` when ``None``).
+        changed: An incremental run (:func:`custodes.changes.changed_files`): the static
+            checks cover only the changed test files, and mutation testing only the
+            functions of changed target files (run with every test file that uses them).
+            :attr:`AuditTestsReport.changes` lists the changed files audited and counts
+            the unchanged ones skipped.
 
     Raises:
         ExecutionError: if no test run can be started (no such interpreter).
@@ -358,13 +390,18 @@ def audit_tests(
         options=options,
         fail_on=fail_on,
         project_root=None if project_root is None else Path(project_root),
+        changed=changed,
     )
 
     def build_runner() -> SuiteRunner:
         if runner is not None:
             return runner
         return PytestRunner(
-            python=python, jobs=jobs, memory_mb=memory_mb, hypothesis_seed=config.random_seed
+            python=python,
+            jobs=jobs,
+            memory_mb=memory_mb,
+            hypothesis_seed=config.random_seed,
+            sandbox_mode=config.sandbox_mode,
         )
 
     report = audit_test_suite(request, build_runner)
@@ -408,7 +445,7 @@ def audit_source(
         >>> report.passed, [f.kind.value for f in report.functions[0].findings]
         (True, ['REDUNDANT_CLAUSE'])
     """
-    adapter = _adapter(language)
+    adapter = _adapter(language, config)
     executor = executor if executor is not None else SubprocessExecutor(config)
     collected = _Collected(fn_name)
     result = adapter.load_source(source, origin=origin)
@@ -464,12 +501,12 @@ def diff_sources(
         SignatureMismatchError: if the two signatures are incompatible.
     """
     unit_a = _select(
-        _adapter(language_a).load_source(source_a, origin=origin_a),
+        _adapter(language_a, config).load_source(source_a, origin=origin_a),
         fn_name,
         origin_a if origin_a is not None else "source A",
     )
     unit_b = _select(
-        _adapter(language_b).load_source(source_b, origin=origin_b),
+        _adapter(language_b, config).load_source(source_b, origin=origin_b),
         fn_name,
         origin_b if origin_b is not None else "source B",
     )
@@ -489,8 +526,9 @@ def diff_paths(
         AdapterError: if a file has no adapter or cannot be read.
         CustodesError, SpecParseError, SignatureMismatchError: as for :func:`diff_sources`.
     """
-    unit_a = _select(adapter_for(path_a).load_path(Path(path_a)), fn_name, str(path_a))
-    unit_b = _select(adapter_for(path_b).load_path(Path(path_b)), fn_name, str(path_b))
+    options = _options(config)
+    unit_a = _select(adapter_for(path_a, options).load_path(Path(path_a)), fn_name, str(path_a))
+    unit_b = _select(adapter_for(path_b, options).load_path(Path(path_b)), fn_name, str(path_b))
     return _unless_cancelled(check_equivalence(unit_a.spec, unit_b.spec, config))
 
 
@@ -526,7 +564,12 @@ def verify_source(
         >>> report.status.value
         'verified_proven'
     """
-    units = load_python_source(source, origin=origin, fn_name=fn_name)
+    units = load_python_source(
+        source,
+        origin=origin,
+        fn_name=fn_name,
+        contract_libraries=frozenset(config.contract_libraries),
+    )
     executor = executor if executor is not None else SubprocessExecutor(config)
     reports: list[VerificationReport] = []
     for unit in units:
@@ -731,6 +774,7 @@ class _Collected:
         self.files: list[str] = []
         self.units: list[FunctionUnit] = []
         self.errors: list[Finding] = []
+        self.unread_contracts: dict[ContractLibrary, int] = {}
         self.found = False
         """Whether some input has ``fn_name`` (a loaded unit or an error attributed to it)."""
 
@@ -746,6 +790,8 @@ class _Collected:
             )
         if file is not None:
             self.files.append(file)  # read, whether or not ``fn_name`` is in it
+        for library, count in result.unread_contracts.items():
+            self.unread_contracts[library] = self.unread_contracts.get(library, 0) + count
         self.units.extend(units)
         self.errors.extend(_load_error(e, file) for e in errors)
 
@@ -758,14 +804,17 @@ class _Collected:
 
 
 def _report(collected: _Collected, config: AuditConfig, executor: FunctionExecutor) -> AuditReport:
-    """Audit the collected units and assemble the report."""
+    """Audit the collected units and assemble the report (with the sandbox, if code ran)."""
+    functions = [audit_unit(unit, config, executor) for unit in collected.units]
     return _unless_cancelled(
         AuditReport(
             version=__version__,
             files=collected.files,
-            functions=[audit_unit(unit, config, executor) for unit in collected.units],
+            functions=functions,
             errors=collected.errors,
             min_mks=config.min_mks,
+            sandbox=sandbox_report(getattr(executor, "sandbox_used", None)),
+            unread_contracts=dict(sorted(collected.unread_contracts.items())),
         )
     )
 
@@ -861,13 +910,18 @@ def _walk(root: Path, collected: _Collected) -> list[Path]:
     return sorted(found, key=lambda file: file.relative_to(root).parts)
 
 
-def _adapter(language: str) -> SpecAdapter:
-    """A new adapter for ``language``."""
+def _adapter(language: str, config: AuditConfig) -> SpecAdapter:
+    """A new adapter for ``language``, reading what ``config`` asks for."""
     factory = _ADAPTERS.get(language)
     if factory is None:
         known = ", ".join(sorted(_ADAPTERS))
         raise CustodesError(f"unknown spec language `{language}`; supported: {known}")
-    return factory()
+    return factory(_options(config))
+
+
+def _options(config: AuditConfig) -> AdapterOptions:
+    """The adapter options ``config`` implies (its contract libraries, ADR 0026)."""
+    return AdapterOptions(contract_libraries=frozenset(config.contract_libraries))
 
 
 def _split_message(error: SpecParseError) -> str:

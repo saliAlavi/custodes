@@ -19,15 +19,18 @@ from __future__ import annotations
 import importlib
 import os
 import stat
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 from custodes.errors import AdapterError, SpecParseError
+from custodes.ir.module_scope import ContractLibrary
 from custodes.ir.schema import FunctionUnit
 
 __all__ = [
     "ADAPTER_REGISTRY",
+    "AdapterOptions",
     "AdapterResult",
     "SpecAdapter",
     "adapter_for",
@@ -38,6 +41,19 @@ __all__ = [
 
 
 @dataclass(frozen=True)
+class AdapterOptions:
+    """What an adapter reads, beyond the defaults.
+
+    Attributes:
+        contract_libraries: Python contract libraries whose decorators are read as
+            contracts too (``icontract``, ``deal``; ADR 0026).  Adapters for other
+            languages ignore it.
+    """
+
+    contract_libraries: frozenset[ContractLibrary] = frozenset()
+
+
+@dataclass(frozen=True)
 class AdapterResult:
     """What an adapter extracted from one source.
 
@@ -45,10 +61,14 @@ class AdapterResult:
         units: Successfully loaded functions, in source order.
         errors: One :class:`SpecParseError` (with path and line) per function or
             file that could not be loaded.  Other functions still load.
+        unread_contracts: Library -> number of functions whose only contracts come
+            from that library, which was not in
+            :attr:`AdapterOptions.contract_libraries`, so they were not read.
     """
 
     units: list[FunctionUnit]
     errors: list[SpecParseError]
+    unread_contracts: Mapping[ContractLibrary, int] = field(default_factory=dict)
 
 
 class SpecAdapter(Protocol):
@@ -56,6 +76,10 @@ class SpecAdapter(Protocol):
 
     suffixes: tuple[str, ...]
     """File suffixes (lower case, with the dot) this adapter handles."""
+
+    def __init__(self, options: AdapterOptions | None = None) -> None:
+        """Create an adapter that reads what ``options`` ask for (defaults if ``None``)."""
+        ...
 
     def load_source(self, source: str, *, origin: str | None = None) -> AdapterResult:
         """Extract units from ``source``; ``origin`` is the path reported in locations."""
@@ -78,8 +102,10 @@ ADAPTER_REGISTRY: dict[str, str] = {
 """File suffix (lower case) -> ``"module:Class"`` of the adapter that loads it."""
 
 
-def adapter_for(path: Path | str) -> SpecAdapter:
+def adapter_for(path: Path | str, options: AdapterOptions | None = None) -> SpecAdapter:
     """Return a new adapter instance for ``path``, chosen by its (case-insensitive) suffix.
+
+    ``options`` are passed to the adapter (``None``: the defaults).
 
     Raises:
         AdapterError: if no registered adapter handles the suffix, or the
@@ -93,17 +119,17 @@ def adapter_for(path: Path | str) -> SpecAdapter:
             f"no spec adapter for `{path}` (suffix `{suffix or '<none>'}`); supported: {known}"
         )
     adapter_class = _import_adapter(reference)
-    adapter: SpecAdapter = adapter_class()
+    adapter: SpecAdapter = adapter_class(options)
     return adapter
 
 
-def load_path(path: Path | str) -> AdapterResult:
-    """Load one file with the adapter registered for its suffix.
+def load_path(path: Path | str, options: AdapterOptions | None = None) -> AdapterResult:
+    """Load one file with the adapter registered for its suffix (with ``options``).
 
     Raises:
         AdapterError: if no adapter handles the suffix or the file is unreadable.
     """
-    return adapter_for(path).load_path(Path(path))
+    return adapter_for(path, options).load_path(Path(path))
 
 
 def read_bytes(path: Path) -> bytes:

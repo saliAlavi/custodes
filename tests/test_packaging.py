@@ -17,6 +17,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 import custodes
@@ -25,6 +26,7 @@ from custodes.reporting.models import FindingKind
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_ROOT = REPO_ROOT / "plugins" / "custodes"
 SKILL_DIR = PLUGIN_ROOT / "skills" / "audit-specs"
+SKILL_DIRS = sorted(path for path in (PLUGIN_ROOT / "skills").iterdir() if path.is_dir())
 REPOSITORY_URL = "https://github.com/saliAlavi/custodes"
 LICENSE_EXPRESSION = "Apache-2.0"
 """The SPDX identifier of the Apache License 2.0 (ADR 0023)."""
@@ -231,9 +233,16 @@ def test_the_skill_runs_the_cli_at_the_plugins_version() -> None:
     ).read_text(encoding="utf-8")
 
 
-def test_the_skill_is_named_after_its_directory_and_fits_the_listing() -> None:
-    frontmatter = _frontmatter(SKILL_DIR / "SKILL.md")
-    assert frontmatter["name"] == SKILL_DIR.name
+def test_the_plugin_has_a_skill_for_specs_and_one_for_tests() -> None:
+    assert [path.name for path in SKILL_DIRS] == ["audit-specs", "audit-tests"]
+    tests_skill = (PLUGIN_ROOT / "skills" / "audit-tests" / "SKILL.md").read_text("utf-8")
+    assert "`audit_tests` (`mcp__plugin_custodes_custodes__audit_tests`)" in tests_skill
+
+
+@pytest.mark.parametrize("skill_dir", SKILL_DIRS, ids=lambda path: path.name)
+def test_the_skill_is_named_after_its_directory_and_fits_the_listing(skill_dir: Path) -> None:
+    frontmatter = _frontmatter(skill_dir / "SKILL.md")
+    assert frontmatter["name"] == skill_dir.name
     description = frontmatter["description"]
     assert isinstance(description, str)
     # The Agent Skills limit; Claude Code's listing truncates at 1,536 characters.

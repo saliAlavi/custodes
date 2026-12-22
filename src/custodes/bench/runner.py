@@ -6,6 +6,9 @@
   and validates every line as a :class:`~custodes.bench.schema.BenchTask`.
 * :func:`evaluate_task` scores a task's gold spec and (optionally) every planted
   trap with :func:`~custodes.bench.reward.compute_rlvr_reward`.
+* :func:`load_corpus` / :func:`parse_corpus` also return a suite's test-suite tasks
+  (``"kind": "tests"`` records), which :func:`evaluate_test_task` audits with
+  ``audit-tests``; :func:`run_tasks` takes both kinds.
 * :func:`run_suite` / :func:`run_tasks` evaluate many tasks, sequentially or
   in a process pool, and aggregate a :class:`~custodes.bench.schema.SuiteReport`:
   per-domain mean gold reward, the gold pass rate (reward exactly 1.0) and the
@@ -41,39 +44,49 @@ import json
 import math
 import multiprocessing
 import re
+import tempfile
 import time
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
 from importlib import resources
 from importlib.resources.abc import Traversable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from custodes.bench.failure_modes import spec_failure_modes, suite_failure_modes
 from custodes.bench.reward import (
     GATE_GENERATION_ERROR,
     GATE_SPEC_PARSE_ERROR,
     GATE_UNSUPPORTED_SPEC,
+    ScoredSpec,
     candidate_size_problem,
-    compute_rlvr_reward,
     distinct_clauses,
     rejected_reward,
+    score_spec,
 )
 from custodes.bench.schema import (
+    MAX_MUTANT_EXAMPLES,
     BenchTask,
     CandidateResult,
     Domain,
     ModelBenchReport,
     ModelTaskResult,
+    MutantExample,
     RewardBreakdown,
     SpecSource,
     SuiteReport,
     TaskResult,
+    TestSuiteResult,
+    TestSuiteTask,
     TrapKind,
     TrapResult,
 )
 from custodes.config import DEFAULT_CONFIG, AuditConfig
 from custodes.errors import AdapterError, CustodesError, LLMUnavailableError, SpecParseError
+from custodes.reporting.models import AuditTestsReport, MutantStatus
 from custodes.runtime.base import FunctionExecutor
 from custodes.runtime.sandbox import SubprocessExecutor
 
@@ -83,9 +96,13 @@ if TYPE_CHECKING:
 __all__ = [
     "DATASET_PACKAGE",
     "TRAP_REWARD_THRESHOLD",
+    "Corpus",
     "available_suites",
     "evaluate_task",
+    "evaluate_test_task",
+    "load_corpus",
     "load_suite",
+    "parse_corpus",
     "parse_suite",
     "run_suite",
     "run_tasks",
@@ -168,17 +185,35 @@ def available_suites() -> list[str]:
     )
 
 
+@dataclass(frozen=True)
+class Corpus:
+    """The records of a suite file: spec tasks and test-suite tasks, each in file order."""
+
+    tasks: list[BenchTask] = field(default_factory=list)
+    test_tasks: list[TestSuiteTask] = field(default_factory=list)
+
+
 def load_suite(name: str = "starter") -> list[BenchTask]:
-    """Load and validate the suite ``name`` from ``bench/datasets/``.
+    """Load and validate the suite ``name`` from ``bench/datasets/``: its spec tasks.
 
     The file is ``<name>.jsonl`` if it exists, else ``<name>_25.jsonl`` (so
-    ``"starter"`` reads ``starter_25.jsonl``).
+    ``"starter"`` reads ``starter_25.jsonl``).  Test-suite records are validated but
+    not returned; :func:`load_corpus` returns them too.
 
     Raises:
         AdapterError: if no such suite exists or it cannot be read.
         SpecParseError: naming the line of the first invalid record (bad JSON,
             a record that fails :class:`BenchTask` validation, or a duplicate
             ``task_id``).
+    """
+    return load_corpus(name).tasks
+
+
+def load_corpus(name: str = "starter") -> Corpus:
+    """Load and validate the suite ``name`` from ``bench/datasets/``, both kinds of task.
+
+    Raises:
+        AdapterError, SpecParseError: as for :func:`load_suite`.
     """
     if not name or any(sep in name for sep in ("/", "\\")) or name.startswith("."):
         raise AdapterError(f"invalid benchmark suite name {name!r}")
@@ -189,13 +224,28 @@ def load_suite(name: str = "starter") -> list[BenchTask]:
                 text = resource.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 raise AdapterError(f"cannot read benchmark suite `{resource}`: {exc}") from exc
-            return parse_suite(text, origin=f"bench/datasets/{name}{suffix}")
+            return parse_corpus(text, origin=f"bench/datasets/{name}{suffix}")
     known = ", ".join(available_suites()) or "none"
     raise AdapterError(f"unknown benchmark suite {name!r} (available: {known})")
 
 
 def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]:
+    """Parse JSON Lines ``text`` into its validated spec tasks (:func:`parse_corpus`).
+
+    Test-suite records are validated but not returned.
+
+    Raises:
+        SpecParseError: as for :func:`parse_corpus`.
+    """
+    return parse_corpus(text, origin=origin).tasks
+
+
+def parse_corpus(text: str, *, origin: str = "<suite>") -> Corpus:
     """Parse JSON Lines ``text`` into validated tasks (blank lines are skipped).
+
+    A record whose ``kind`` is ``"tests"`` is a
+    :class:`~custodes.bench.schema.TestSuiteTask`; any other record (no ``kind``, or
+    ``"kind": "spec"``) is a :class:`~custodes.bench.schema.BenchTask`.
 
     Records are separated by ``\\n`` (a ``\\r`` before it is ignored), so a
     string may contain a raw U+2028 or U+0085.  Every malformed line is a
@@ -206,9 +256,10 @@ def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]:
 
     Raises:
         SpecParseError: with ``path=origin`` and the 1-based line of the first
-            invalid record or duplicate ``task_id``.
+            invalid record or duplicate ``task_id`` (across both kinds).
     """
     tasks: list[BenchTask] = []
+    test_tasks: list[TestSuiteTask] = []
     first_line: dict[str, int] = {}
     for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
@@ -228,8 +279,21 @@ def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]:
             raise SpecParseError(
                 "invalid JSON: the record is nested too deeply to read", path=origin, line=number
             ) from None
+        kind = record.get("kind", "spec") if isinstance(record, dict) else "spec"
+        if kind not in ("spec", "tests"):
+            raise SpecParseError(
+                f'invalid benchmark task: kind must be "spec" or "tests", not {kind!r}',
+                path=origin,
+                line=number,
+            )
+        if kind == "spec" and isinstance(record, dict):
+            record = {key: value for key, value in record.items() if key != "kind"}
         try:
-            task = BenchTask.model_validate(record)
+            task: BenchTask | TestSuiteTask = (
+                TestSuiteTask.model_validate(record)
+                if kind == "tests"
+                else BenchTask.model_validate(record)
+            )
         except ValidationError as exc:
             raise SpecParseError(
                 f"invalid benchmark task: {_validation_summary(exc)}", path=origin, line=number
@@ -247,8 +311,11 @@ def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]:
                 line=number,
             )
         first_line[task.task_id] = number
-        tasks.append(task)
-    return tasks
+        if isinstance(task, TestSuiteTask):
+            test_tasks.append(task)
+        else:
+            tasks.append(task)
+    return Corpus(tasks, test_tasks)
 
 
 def _validation_summary(exc: ValidationError) -> str:
@@ -303,21 +370,21 @@ def evaluate_task(
     started = time.perf_counter()
     try:
         gold = task.gold_ir()
-        gold_reward = compute_rlvr_reward(
-            gold, gold, task.reference_impl, config=config, executor=executor
-        )
+        gold_score = score_spec(gold, gold, task.reference_impl, config=config, executor=executor)
         traps: list[TrapResult] = []
         if evaluate_traps:
             for trap in task.traps:
-                reward = compute_rlvr_reward(
+                scored = score_spec(
                     task.trap_ir(trap), gold, task.reference_impl, config=config, executor=executor
                 )
                 traps.append(
                     TrapResult(
                         trap_id=trap.trap_id,
                         kind=trap.kind,
-                        reward=reward,
-                        caught=trap_caught(trap.kind, reward.total_reward),
+                        reward=scored.reward,
+                        caught=trap_caught(trap.kind, scored.reward.total_reward),
+                        failure_modes=list(scored.failure_modes),
+                        surviving_mutants=list(scored.surviving_mutants),
                     )
                 )
     except CustodesError as exc:
@@ -330,10 +397,88 @@ def evaluate_task(
     return TaskResult(
         task_id=task.task_id,
         domain=task.domain,
-        gold=gold_reward,
+        gold=gold_score.reward,
+        gold_failure_modes=list(gold_score.failure_modes),
+        gold_surviving_mutants=list(gold_score.surviving_mutants),
         traps=traps,
         elapsed_s=time.perf_counter() - started,
     )
+
+
+def evaluate_test_task(task: TestSuiteTask, config: AuditConfig | None = None) -> TestSuiteResult:
+    """Audit a test-suite task with ``audit-tests`` (its target mutated) and judge it.
+
+    The target and the tests are written into a fresh scratch project (see
+    :class:`~custodes.bench.schema.TestSuiteTask`), which is removed afterwards.  The task
+    is caught when every planted failure mode is reported
+    (:func:`~custodes.bench.failure_modes.suite_failure_modes`), or, with nothing planted,
+    when the audit passes.  A :class:`~custodes.errors.CustodesError` (pytest is not
+    installed, the sandbox cannot start, ...) is recorded in
+    :attr:`~custodes.bench.schema.TestSuiteResult.error`.
+
+    Args:
+        task: The task.
+        config: Engine configuration (:data:`~custodes.config.DEFAULT_CONFIG` when ``None``):
+            seed, Z3 time limit, ``min_mks`` and ``max_mutants``.
+    """
+    from custodes.api import audit_tests  # here: custodes.api imports this package
+
+    config = config if config is not None else DEFAULT_CONFIG
+    started = time.perf_counter()
+    try:
+        with tempfile.TemporaryDirectory(prefix="custodes-bench-") as scratch:
+            root = Path(scratch)
+            for source in task.target:
+                _write(root / source.path, source.source)
+            for test in task.tests:
+                _write(root / "tests" / test.path, test.source)
+            report = audit_tests(
+                [root / "tests"], target=root / task.target_path, config=config, project_root=root
+            )
+    except CustodesError as exc:
+        return TestSuiteResult(
+            task_id=task.task_id,
+            domain=task.domain,
+            planted=task.planted,
+            error=f"{type(exc).__name__}: {exc}",
+            elapsed_s=time.perf_counter() - started,
+        )
+    found = list(suite_failure_modes(report))
+    scores = [fn.mks for fn in report.mutation.functions if fn.mks is not None]
+    return TestSuiteResult(
+        task_id=task.task_id,
+        domain=task.domain,
+        planted=task.planted,
+        found=found,
+        caught=set(task.planted) <= set(found) if task.planted else report.passed,
+        passed=report.passed,
+        mks=min(scores) if scores else None,
+        surviving_mutants=_suite_survivors(report),
+        elapsed_s=time.perf_counter() - started,
+    )
+
+
+def _write(path: Path, text: str) -> None:
+    """Write one file of a scratch project (UTF-8), with its directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _suite_survivors(report: AuditTestsReport) -> list[MutantExample]:
+    """The first :data:`~custodes.bench.schema.MAX_MUTANT_EXAMPLES` mutants the tests let
+    through (no witness: a test run gives none)."""
+    survivors = [
+        MutantExample(
+            mutant_id=mutant.mutant_id,
+            line=mutant.line,
+            original=mutant.original,
+            mutated=mutant.mutated,
+        )
+        for function in report.mutation.functions
+        for mutant in function.mutants
+        if mutant.status is MutantStatus.SURVIVED
+    ]
+    return survivors[:MAX_MUTANT_EXAMPLES]
 
 
 def _evaluate_isolated(task: BenchTask, config: AuditConfig, evaluate_traps: bool) -> TaskResult:
@@ -348,8 +493,9 @@ def run_tasks(
     config: AuditConfig | None = None,
     jobs: int | None = None,
     suite: str = "custom",
+    test_tasks: Sequence[TestSuiteTask] = (),
 ) -> SuiteReport:
-    """Evaluate ``tasks`` and aggregate the metrics.
+    """Evaluate ``tasks`` and ``test_tasks`` and aggregate the metrics.
 
     Args:
         tasks: The tasks, in report order.
@@ -362,6 +508,8 @@ def run_tasks(
             script that calls this must do so under
             ``if __name__ == "__main__":`` (the workers import the main module).
         suite: Name recorded in the report.
+        test_tasks: Test-suite tasks, audited one after the other after ``tasks``
+            (:func:`evaluate_test_task`; each runs its test runs in its own processes).
 
     Raises:
         ValueError: if ``jobs < 1``.
@@ -384,7 +532,8 @@ def run_tasks(
         results = [
             evaluate_task(task, config, executor, evaluate_traps=evaluate_traps) for task in tasks
         ]
-    return _aggregate(suite, evaluate_traps, results, time.perf_counter() - started)
+    suites = [evaluate_test_task(task, config) for task in test_tasks]
+    return _aggregate(suite, evaluate_traps, results, suites, time.perf_counter() - started)
 
 
 def run_suite(
@@ -394,19 +543,29 @@ def run_suite(
     config: AuditConfig | None = None,
     jobs: int | None = None,
 ) -> SuiteReport:
-    """Load the suite ``name`` (:func:`load_suite`) and evaluate it (:func:`run_tasks`).
+    """Load the suite ``name`` (:func:`load_corpus`) and evaluate it (:func:`run_tasks`).
 
     Raises:
         AdapterError, SpecParseError: as for :func:`load_suite`.
         ValueError: if ``jobs < 1``.
     """
+    corpus = load_corpus(name)
     return run_tasks(
-        load_suite(name), evaluate_traps=evaluate_traps, config=config, jobs=jobs, suite=name
+        corpus.tasks,
+        evaluate_traps=evaluate_traps,
+        config=config,
+        jobs=jobs,
+        suite=name,
+        test_tasks=corpus.test_tasks,
     )
 
 
 def _aggregate(
-    suite: str, evaluate_traps: bool, results: list[TaskResult], wall_time_s: float
+    suite: str,
+    evaluate_traps: bool,
+    results: list[TaskResult],
+    test_suites: list[TestSuiteResult],
+    wall_time_s: float,
 ) -> SuiteReport:
     by_domain: dict[Domain, list[float]] = {}
     for result in results:
@@ -429,6 +588,7 @@ def _aggregate(
         trap_catch_rate=traps_caught / traps_total if evaluate_traps and traps_total else None,
         traps_total=traps_total,
         traps_caught=traps_caught,
+        test_suites=test_suites,
         wall_time_s=wall_time_s,
     )
 
@@ -465,31 +625,52 @@ def score_candidates(
         config: Engine configuration (:data:`~custodes.config.DEFAULT_CONFIG` when ``None``).
         executor: Sandbox shared by all candidates (``SubprocessExecutor(config)`` when ``None``).
     """
+    return [
+        scored.reward
+        for scored in _scored_candidates(task, candidate_specs, config=config, executor=executor)
+    ]
+
+
+def _scored_candidates(
+    task: BenchTask,
+    candidate_specs: Sequence[SpecSource],
+    *,
+    config: AuditConfig | None,
+    executor: FunctionExecutor | None,
+) -> list[ScoredSpec]:
+    """:func:`score_candidates`, with each candidate's failure modes and survivors."""
     config = config if config is not None else DEFAULT_CONFIG
     executor = executor if executor is not None else SubprocessExecutor(config)
     gold = task.gold_ir()
-    rewards: list[RewardBreakdown] = []
+    rewards: list[ScoredSpec] = []
     for raw in candidate_specs:
         source = SpecSource(
             requires=distinct_clauses(raw.requires), ensures=distinct_clauses(raw.ensures)
         )
         problem = candidate_size_problem(source.requires, source.ensures)
         if problem is not None:
-            rewards.append(rejected_reward(GATE_UNSUPPORTED_SPEC, f"Not analysed: {problem}."))
+            rewards.append(
+                _gated(rejected_reward(GATE_UNSUPPORTED_SPEC, f"Not analysed: {problem}."))
+            )
             continue
         try:
             candidate = task.signature.spec_ir(source)
         except CustodesError as exc:
             rewards.append(
-                rejected_reward(GATE_SPEC_PARSE_ERROR, f"The candidate does not parse: {exc}")
+                _gated(
+                    rejected_reward(GATE_SPEC_PARSE_ERROR, f"The candidate does not parse: {exc}")
+                )
             )
             continue
         rewards.append(
-            compute_rlvr_reward(
-                candidate, gold, task.reference_impl, config=config, executor=executor
-            )
+            score_spec(candidate, gold, task.reference_impl, config=config, executor=executor)
         )
     return rewards
+
+
+def _gated(reward: RewardBreakdown) -> ScoredSpec:
+    """A candidate rejected before analysis: its gate failure is its failure mode."""
+    return ScoredSpec(reward, (), spec_failure_modes(reward, min_mks=1.0))
 
 
 def score_model(
@@ -500,6 +681,7 @@ def score_model(
     samples: int,
     config: AuditConfig | None = None,
     jobs: int | None = None,
+    test_suites_skipped: int = 0,
 ) -> ModelBenchReport:
     """Generate ``samples`` candidate specs per task with ``generator`` and score them.
 
@@ -523,6 +705,8 @@ def score_model(
         samples: Candidates requested per task (at least 1).
         config: Engine configuration (:data:`~custodes.config.DEFAULT_CONFIG` when ``None``).
         jobs: Scoring parallelism, as for :func:`run_tasks`.
+        test_suites_skipped: Test-suite tasks of the suite, which a model run does not
+            score (recorded in the report).
 
     Raises:
         ValueError: if ``samples < 1`` or ``jobs < 1``.
@@ -576,6 +760,7 @@ def score_model(
         model=generator.model,
         samples=samples,
         tasks=ordered,
+        test_suites_skipped=test_suites_skipped,
         mean_reward=_mean([result.mean_reward for result in ordered]),
         domain_mean_reward={
             domain.value: _mean(by_domain[domain]) for domain in Domain if domain in by_domain
@@ -605,7 +790,7 @@ def _score_generated(
         if spec.error is None
     ]
     try:
-        scored = iter(score_candidates(task, usable, config=config, executor=executor))
+        scored = iter(_scored_candidates(task, usable, config=config, executor=executor))
     except CustodesError as exc:
         return ModelTaskResult(
             task_id=task.task_id,
@@ -614,22 +799,28 @@ def _score_generated(
             error=f"{type(exc).__name__}: {exc}",
             elapsed_s=time.perf_counter() - started,
         )
-    candidates = [
-        CandidateResult(
-            index=index,
-            requires=list(spec.requires),
-            ensures=list(spec.ensures),
-            generation_error=spec.error,
-            reward=(
-                next(scored)
-                if spec.error is None
-                else rejected_reward(
+    candidates = []
+    for index, spec in enumerate(generated):
+        outcome = (
+            next(scored)
+            if spec.error is None
+            else _gated(
+                rejected_reward(
                     GATE_GENERATION_ERROR, f"The generator could not produce a spec: {spec.error}"
                 )
-            ),
+            )
         )
-        for index, spec in enumerate(generated)
-    ]
+        candidates.append(
+            CandidateResult(
+                index=index,
+                requires=list(spec.requires),
+                ensures=list(spec.ensures),
+                generation_error=spec.error,
+                reward=outcome.reward,
+                failure_modes=list(outcome.failure_modes),
+                surviving_mutants=list(outcome.surviving_mutants),
+            )
+        )
     return ModelTaskResult(
         task_id=task.task_id,
         domain=task.domain,

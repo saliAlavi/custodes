@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from custodes.ir.module_scope import ContractLibrary
+from custodes.runtime.capabilities import SandboxMode
 
 MAX_TIMEOUT_MS: Final = 2**32 - 1
 """Largest ``timeout_ms``: Z3's ``timeout`` parameter is an unsigned 32-bit integer, so a
@@ -69,6 +72,14 @@ class AuditConfig(BaseModel):
             within the bound" is never reported as a proof.
         minimize_witnesses: Ask Z3 for small-magnitude witnesses (more readable).
         replay_witnesses: Re-execute symbolic witnesses concretely to cross-check them.
+        sandbox_mode: The isolation of the code the engines run (ADR 0024): ``None`` for
+            the strongest this platform has (``linux-rlimit`` on Linux, ``posix-basic``
+            on macOS, ``subprocess-timeout`` on Windows), or a weaker one.  A stronger
+            one than the platform has makes the executor raise ``SandboxModeError``.
+            ``exec_memory_mb`` applies only in ``linux-rlimit`` mode.
+        contract_libraries: Python contract libraries whose decorators are read as
+            contracts too, besides Custodes' own (``"icontract"``, ``"deal"``; ADR
+            0026).  Stored sorted and without repeats.  Empty: only Custodes'.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -87,6 +98,14 @@ class AuditConfig(BaseModel):
     quantifier_bound: int = Field(default=8, ge=1, le=64)
     minimize_witnesses: bool = True
     replay_witnesses: bool = True
+    sandbox_mode: SandboxMode | None = None
+    contract_libraries: tuple[ContractLibrary, ...] = ()
+
+    @field_validator("contract_libraries")
+    @classmethod
+    def _sorted_libraries(cls, value: tuple[ContractLibrary, ...]) -> tuple[ContractLibrary, ...]:
+        """Sort and deduplicate, so equal settings give equal configs and reports."""
+        return tuple(sorted(set(value)))
 
 
 DEFAULT_CONFIG = AuditConfig()

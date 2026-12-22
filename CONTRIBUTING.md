@@ -129,3 +129,10 @@ One-time setup before the first release:
   use a "pending publisher".
 - On GitHub, create the environment `pypi` (Settings > Environments), ideally with a required
   reviewer, and turn on private vulnerability reporting (Settings > Code security).
+- After the first release is on PyPI, remove the notes that say it is not, and the GitHub
+  install commands that stand in for it:
+  `git grep -n -i -e "on PyPI" -e "git+https://github.com/saliAlavi/custodes"` finds them. They
+  are in the README, the manual, the reference, the plugin's README and the CHANGELOG. The
+  commands around them already use the PyPI package. Then put the PyPI badges back at the top of the README:
+  `[![PyPI](https://img.shields.io/pypi/v/custodes)](https://pypi.org/project/custodes/)` and
+  `[![Python](https://img.shields.io/pypi/pyversions/custodes)](https://pypi.org/project/custodes/)`.

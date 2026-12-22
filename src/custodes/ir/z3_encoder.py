@@ -72,7 +72,7 @@ import ast
 import functools
 import itertools
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import assert_never
 
@@ -84,7 +84,12 @@ from custodes.errors import (
     SpecTypeError,
     UnsupportedExpressionError,
 )
-from custodes.ir.module_scope import ModuleScope, bound_names, module_level_statements
+from custodes.ir.module_scope import (
+    ContractLibrary,
+    ModuleScope,
+    bound_names,
+    module_level_statements,
+)
 from custodes.ir.parser import (
     BUILTIN_FUNCTIONS,
     LOGIC_FUNCTIONS,
@@ -1298,12 +1303,14 @@ class _FunctionTranslator:
         inputs: Mapping[str, z3.ExprRef],
         constants: Mapping[str, ConstValue],
         module: ModuleScope,
+        libraries: Collection[ContractLibrary] = (),
     ) -> None:
         self._fn = fn
         self._params = list(params)
         self._return_type = return_type
         self._inputs = inputs
         self._module = module
+        self._libraries = frozenset(libraries)
         # Python decides statically that every name bound anywhere in the body is
         # local (including assignment expressions inside comprehensions), and so is
         # the target of an annotation without a value (`K: int`, PEP 526), which
@@ -1375,6 +1382,11 @@ class _FunctionTranslator:
             # Resolved like the adapter does: a decorator that merely shares a
             # contract's name (imported from elsewhere, or defined in the module)
             # is a foreign function that may replace the one being translated.
+            # A contract library's decorator counts as a contract only when its
+            # clauses were read into the spec (ADR 0026).
+            library = self._module.library_decorator(decorator)
+            if library is not None and library.library in self._libraries:
+                continue
             if self._module.decorator_kind(decorator) is None:
                 raise _NotSymbolicError(
                     decorator.lineno,
@@ -1818,6 +1830,7 @@ def translate_function(
     *,
     constants: Mapping[str, ConstValue] | None = None,
     module: ModuleScope | None = None,
+    contract_libraries: Collection[ContractLibrary] = (),
 ) -> TranslationResult:
     """Translate a loop-free function body into Z3 (SSA symbolic execution).
 
@@ -1826,8 +1839,10 @@ def translate_function(
     ``x = y = e``, ``x: T = e``, ``a, b = e1, e2``, ``x op= e``,
     ``if/elif/else``, ``return e``, ``raise …`` and ``assert e``.  Contract
     decorators (``requires``/``ensures``/``invariant``/``spec_meta`` of
-    :mod:`custodes`, resolved through ``module``) are ignored; any other
-    decorator makes the function non-symbolic.  A call to a builtin
+    :mod:`custodes`, resolved through ``module``) are ignored, and so are the
+    decorators of the ``contract_libraries`` whose clauses were read into the spec
+    (:attr:`Implementation.contract_libraries`, ADR 0026); any other decorator
+    makes the function non-symbolic.  A call to a builtin
     (``abs``, ``min``, ``max``, ``len``, ``int``, ``float``, ``bool``) that the
     module may rebind makes it non-symbolic too, and so does a module statement
     after the ``def`` that rebinds (or, as ``from m import *``, may rebind) the
@@ -1873,7 +1888,10 @@ def translate_function(
                 f"expected {sort_of(param.type)}"
             )
     scope = module if module is not None else ModuleScope.empty()
-    return _FunctionTranslator(fn, params, return_type, inputs, constants or {}, scope).run()
+    translator = _FunctionTranslator(
+        fn, params, return_type, inputs, constants or {}, scope, contract_libraries
+    )
+    return translator.run()
 
 
 @functools.lru_cache(maxsize=32)
@@ -1917,5 +1935,11 @@ def translate_implementation(
         )
     # `function_ast` comes from the parsed module: its line numbers are module lines.
     return translate_function(
-        fn, spec.params, spec.return_type, inputs, constants=impl.constants, module=module
+        fn,
+        spec.params,
+        spec.return_type,
+        inputs,
+        constants=impl.constants,
+        module=module,
+        contract_libraries=impl.contract_libraries,
     )

@@ -57,6 +57,7 @@ from custodes.mcp_server import (
     VerifyResult,
     build_server,
 )
+from custodes.mcp_test_audit import AuditTestsResult
 from custodes.reporting.models import (
     AnalysisMode,
     AuditReport,
@@ -463,11 +464,14 @@ def test_initialize_reports_the_server_name_version_and_workflow(calls: Session)
     assert "mks" in calls.instructions
 
 
-def test_exactly_four_tools_with_strict_input_schemas(calls: Session) -> None:
+def test_exactly_five_tools_with_strict_input_schemas(calls: Session) -> None:
     tools = tools_by_name(calls.listing)
     assert [tool.name for tool in calls.listing.tools] == list(TOOL_NAMES)
     expected = {
-        "audit_python_spec": (["source_code"], {"source_code", "fn_name", "min_mks"}),
+        "audit_python_spec": (
+            ["source_code"],
+            {"source_code", "fn_name", "min_mks", "libraries"},
+        ),
         "diff_python_specs": (
             ["source_a", "source_b", "fn_name"],
             {"source_a", "source_b", "fn_name"},
@@ -477,7 +481,21 @@ def test_exactly_four_tools_with_strict_input_schemas(calls: Session) -> None:
             ["candidate_source", "gold_source", "fn_name"],
             {"candidate_source", "gold_source", "fn_name"},
         ),
+        "audit_tests": (
+            ["tests"],
+            {
+                "tests",
+                "target",
+                "min_mks",
+                "project_root",
+                "python",
+                "max_mutants",
+                "changed_only",
+                "base",
+            },
+        ),
     }
+    assert set(expected) == set(TOOL_NAMES)
     for name, (required, properties) in expected.items():
         schema = tools[name].input_schema
         jsonschema.Draft202012Validator.check_schema(schema)
@@ -498,6 +516,21 @@ def test_exactly_four_tools_with_strict_input_schemas(calls: Session) -> None:
     assert fn_name["default"] is None
     assert {"type": "string"} in fn_name["anyOf"]
     assert tools["diff_python_specs"].input_schema["properties"]["fn_name"]["type"] == "string"
+    libraries = tools["audit_python_spec"].input_schema["properties"]["libraries"]
+    assert libraries["default"] is None
+    [array] = [option for option in libraries["anyOf"] if option.get("type") == "array"]
+    assert array["items"] == {"enum": ["deal", "icontract"], "type": "string"}
+    tests = tools["audit_tests"].input_schema["properties"]["tests"]
+    assert (tests["type"], tests["minItems"]) == ("array", 1)
+    assert tests["items"] == {"minLength": 1, "type": "string"}
+    max_mutants = tools["audit_tests"].input_schema["properties"]["max_mutants"]
+    assert (max_mutants["type"], max_mutants["minimum"], max_mutants["default"]) == (
+        "integer",
+        1,
+        50,
+    )
+    changed_only = tools["audit_tests"].input_schema["properties"]["changed_only"]
+    assert (changed_only["type"], changed_only["default"]) == ("boolean", False)
 
 
 def test_every_tool_publishes_an_output_schema(calls: Session) -> None:
@@ -507,7 +540,9 @@ def test_every_tool_publishes_an_output_schema(calls: Session) -> None:
         "diff_python_specs": set(DiffResult.model_fields),
         "verify_python_impl": set(VerifyResult.model_fields),
         "score_spec_rlvr": set(RewardBreakdown.model_fields),
+        "audit_tests": set(AuditTestsResult.model_fields),
     }
+    assert set(expected) == set(TOOL_NAMES)
     for name, fields in expected.items():
         schema = tools[name].output_schema
         assert schema is not None, name
@@ -531,7 +566,11 @@ def test_tool_descriptions_explain_inputs_outputs_and_the_contract_syntax(calls:
         description = tool.description or ""
         assert "Inputs:" in description, tool.name
         assert "Output:" in description, tool.name
-        assert description.endswith(CONTRACT_SYNTAX), tool.name
+        assert "Tool errors:" in description, tool.name
+        if tool.name == "audit_tests":  # tests, not contracts: the grammar would be noise
+            assert CONTRACT_SYNTAX not in description
+        else:
+            assert description.endswith(CONTRACT_SYNTAX), tool.name
         assert tool.title, tool.name
     for fragment in (
         "@requires(",
@@ -546,8 +585,9 @@ def test_tool_descriptions_explain_inputs_outputs_and_the_contract_syntax(calls:
     assert tools["diff_python_specs"].annotations == ToolAnnotations(
         read_only_hint=True, idempotent_hint=True, open_world_hint=False
     )
-    for name in ("audit_python_spec", "verify_python_impl", "score_spec_rlvr"):
-        # they run the submitted code, so they claim nothing about its effects
+    for name in ("audit_python_spec", "verify_python_impl", "score_spec_rlvr", "audit_tests"):
+        # they run the submitted code (or the project's tests), so they claim nothing about
+        # its effects
         assert tools[name].annotations == ToolAnnotations(read_only_hint=False)
     assert "not a security boundary" in (calls.instructions or "")
 
@@ -1124,7 +1164,7 @@ def test_the_session_keeps_serving_after_errors_and_an_internal_failure(
     assert "bug in Custodes" in text
     assert any(record.exc_info for record in caplog.records)  # the traceback is logged
     assert structured(after)["all_verified"] is True
-    assert len(listing.tools) == 4
+    assert [tool.name for tool in listing.tools] == list(TOOL_NAMES)
 
 
 # ---------------------------------------------------------------------------

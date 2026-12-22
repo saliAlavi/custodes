@@ -31,8 +31,9 @@ This plugin starts the Custodes MCP server. Its tools appear as
 | `diff_python_specs` | Check whether two contracts of the same function are equivalent. Nothing is executed. |
 | `verify_python_impl` | Check only the implementation against its contract. It does not detect a vacuous contract. |
 | `score_spec_rlvr` | Score a candidate contract against a gold contract (reward in [0, 1]). |
+| `audit_tests` | Check that a test suite can catch bugs (the `audit-tests` skill says how). |
 
-Every tool description ends with the contract syntax. The server needs `uv` on `PATH`, because it
+The description of every contract tool ends with the contract syntax. The server needs `uv` on `PATH`, because it
 runs `uvx --from custodes==<version> custodes mcp`. If the tools are missing, run the CLI instead,
 which takes files:
 
@@ -125,7 +126,9 @@ Exit 1 does not mean "there are findings": `REDUNDANT_CLAUSE`, `UNDERSPECIFIED_O
 - SMT-LIB2 files (`.smt2`) are audited with the CLI (the MCP tools take Python source), in
   Custodes' convention: the return value is `(declare-const result <sort>)`, an assertion named
   `pre_…` is a precondition and one named `post_…` a postcondition. See the manual.
-- Other contract systems (Dafny, icontract, deal, JML) are not read.
+- Contracts written with icontract (`@icontract.require`/`ensure`) or deal (`@deal.pre`/`post`/
+  `ensure`) are read when you ask: `custodes audit --libraries icontract,deal`, or
+  `libraries` in `audit_python_spec`. Other contract systems (Dafny, JML) are not read.
 
 ## More
 

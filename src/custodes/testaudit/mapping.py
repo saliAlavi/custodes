@@ -138,7 +138,8 @@ class TargetModule:
             ``x`` and ``x.setter``).
         imports: What its module-level imports bind (relative imports resolved).
         star_imports: Modules it imports with ``from m import *`` (relative ones resolved).
-        resolution_only: An ``__init__.py`` read only to follow its re-exports (not a target).
+        resolution_only: Read only to follow its names, not a target: an enclosing
+            ``__init__.py``, or a file that did not change in an incremental run (ADR 0025).
         longest: The longest of :attr:`names` (relative imports resolve against it).
     """
 

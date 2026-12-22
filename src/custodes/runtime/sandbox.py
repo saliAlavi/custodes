@@ -44,11 +44,18 @@ Failure handling:
   validates (only possible when validation was bypassed, e.g. by
   ``model_copy(update=...)``).
 
-Processes that user code starts are ended with the worker: those in its
-process group by ``killpg``, and -- on Linux, best effort -- those that left
-the group (``start_new_session=True``, double forks) by a scan of ``/proc`` for
-the random :data:`SANDBOX_TOKEN_ENV` value every worker's environment carries
-(a process that clears its environment is not found).
+What isolation the worker gets depends on the sandbox mode
+(:mod:`custodes.runtime.capabilities`, ADR 0024): the ``RLIMIT_AS`` address-space
+limit only in ``linux-rlimit`` mode, the ``RLIMIT_CPU`` limit on POSIX, call time
+limits by ``setitimer`` on POSIX and by a timer thread on Windows.
+
+Processes that user code starts are ended with the worker
+(:func:`~custodes.runtime.processes.start_contained`): on POSIX those in its
+process group by ``killpg``, and -- in ``linux-rlimit`` mode, best effort -- those
+that left the group (``start_new_session=True``, double forks) by a scan of
+``/proc`` for the random :data:`SANDBOX_TOKEN_ENV` value every worker's environment
+carries (a process that clears its environment is not found); on Windows with the
+worker's job object, or ``taskkill /T`` where no job object can be made.
 
 Inside a :func:`~custodes.cancellation.cancellation_scope`, cancelling the
 token kills the worker at once (with the processes it started, as above) and
@@ -61,13 +68,12 @@ network isolation).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import os
 import secrets
-import signal
 import site
-import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -87,9 +93,9 @@ from custodes.config import (
 from custodes.contracts import RUNTIME_CHECK_ENV
 from custodes.errors import ExecutionError
 from custodes.runtime.base import NOT_RUN_PREFIX, ExecOutcome, ExecutionJob
-from custodes.runtime.processes import kill_marked_processes as _kill_marked_processes
+from custodes.runtime.capabilities import SandboxCapabilities, sandbox_capabilities
 from custodes.runtime.processes import signal_name as _signal_name
-from custodes.runtime.processes import wait_for_exit as _wait_for_exit
+from custodes.runtime.processes import start_contained
 from custodes.runtime.worker import (
     PROTOCOL_VERSION,
     WATCHDOG_FILE_NAME,
@@ -187,13 +193,33 @@ class SubprocessExecutor:
     """
 
     def __init__(self, config: AuditConfig) -> None:
-        """Create an executor with the execution limits of ``config``."""
+        """Create an executor with the execution limits and sandbox mode of ``config``.
+
+        Raises:
+            SandboxModeError: if ``config.sandbox_mode`` is stronger than this platform's.
+        """
         self._config = config
+        self._capabilities = sandbox_capabilities(config.sandbox_mode)
+        self._used: SandboxCapabilities | None = None
 
     @property
     def config(self) -> AuditConfig:
         """The configuration whose ``exec_*`` limits this executor applies."""
         return self._config
+
+    @property
+    def capabilities(self) -> SandboxCapabilities:
+        """The isolation this executor gives the code it runs (its sandbox mode)."""
+        return self._capabilities
+
+    @property
+    def sandbox_used(self) -> SandboxCapabilities | None:
+        """The isolation the code it ran had: ``None`` until a worker has run.
+
+        Equal to :attr:`capabilities`, except where a worker could not be placed in a
+        Windows job object and its processes were ended by ``taskkill /T`` instead.
+        """
+        return self._used
 
     def run(self, jobs: Sequence[ExecutionJob]) -> list[list[ExecOutcome]]:
         """Run every job; return one outcome per input, in job and input order.
@@ -358,8 +384,13 @@ class SubprocessExecutor:
             "protocol": PROTOCOL_VERSION,
             "timeout_s": config.exec_timeout_s,
             "load_timeout_s": module_load_timeout(config),
-            "memory_mb": config.exec_memory_mb,
-            "cpu_s": math.ceil(config.exec_total_timeout_s) + CPU_LIMIT_EXTRA_S,
+            "memory_mb": config.exec_memory_mb if self._capabilities.memory_limit else None,
+            "cpu_s": (
+                math.ceil(config.exec_total_timeout_s) + CPU_LIMIT_EXTRA_S
+                if self._capabilities.cpu_limit
+                else None
+            ),
+            "alarm": "signal" if self._capabilities.signal_timeouts else "thread",
             "scratch_dir": scratch,
             "jobs": [
                 _job_message(task.index, jobs[task.index], task.start, _timeouts(task.outcomes))
@@ -368,7 +399,7 @@ class SubprocessExecutor:
         }
 
     def _execute(self, stdin: Any, stdout: Any, stderr: Any, cwd: str) -> tuple[int, bool]:
-        """Start the worker, wait for it (bounded) and clean up its process group."""
+        """Start the worker, wait for it (bounded) and end it with the processes it started."""
         if not sys.executable:
             raise ExecutionError("cannot start the sandbox worker: sys.executable is unknown")
         cancellation = current_token()
@@ -379,32 +410,29 @@ class SubprocessExecutor:
         env = _worker_environment()
         env[SANDBOX_TOKEN_ENV] = token
         try:
-            process = subprocess.Popen(
+            worker = start_contained(
                 command,
+                self._capabilities,
                 stdin=stdin,
                 stdout=stdout,
                 stderr=stderr,
                 cwd=cwd,
                 env=env,
-                close_fds=True,
-                start_new_session=True,
+                marker=f"{SANDBOX_TOKEN_ENV}={token}".encode("ascii"),
             )
         except (OSError, ValueError) as exc:
             raise ExecutionError(f"cannot start the sandbox worker {command}: {exc}") from exc
+        self._used = _merged(self._used, worker.capabilities)
         timed_out = False
+        process = worker.process
         try:
             with (
-                cancellation.interrupter(process.kill)
-                if cancellation is not None
-                else nullcontext()
+                cancellation.interrupter(worker.kill) if cancellation is not None else nullcontext()
             ):
-                timed_out = not _wait_for_exit(process, self._config.exec_total_timeout_s)
+                timed_out = not worker.wait(self._config.exec_total_timeout_s)
         finally:
-            # Also ends processes user code started (same session/process group).
-            with suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            _kill_marked_processes(f"{SANDBOX_TOKEN_ENV}={token}".encode("ascii"))
+            # Also ends the processes user code started.
+            worker.finish()
         if cancellation is not None:
             # A worker killed by a cancellation did not crash: report no outcome at all.
             cancellation.raise_if_cancelled()
@@ -457,6 +485,15 @@ def _check_limits(config: AuditConfig) -> None:
             f"cannot start the sandbox worker: exec_memory_mb={memory!r} is not an integer "
             f"from {MIN_EXEC_MEMORY_MB} to {MAX_EXEC_MEMORY_MB} (MAX_EXEC_MEMORY_MB)"
         )
+
+
+def _merged(used: SandboxCapabilities | None, worker: SandboxCapabilities) -> SandboxCapabilities:
+    """The isolation of all workers so far: the weaker where one fell back to ``taskkill``."""
+    if used is None:
+        return worker
+    if used.job_objects and not worker.job_objects:
+        return dataclasses.replace(used, job_objects=False)
+    return used
 
 
 def _timeouts(outcomes: Sequence[ExecOutcome]) -> int:

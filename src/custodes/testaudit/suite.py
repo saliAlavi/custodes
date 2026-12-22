@@ -11,6 +11,12 @@ collects by default (``test_*.py``, ``*_test.py``).  Test ids are pytest node id
 file's path relative to the project root, so they (and the SARIF fingerprints built from them)
 do not depend on how the paths were spelled.  A file that cannot be read or parsed is
 a CRITICAL ``UNSUPPORTED_SPEC`` load error at the file level, as in ``custodes audit``.
+
+An incremental run (``--changed-only``, ``--base``; ADR 0025) runs the static checks on the
+changed test files only and mutation-tests only the functions of changed target files.  The
+unchanged test files are still parsed, without being checked, so that a changed function is
+run with every test file that uses it; the unchanged target files are still read, as
+resolution-only modules, so that names re-exported through them resolve.
 """
 
 from __future__ import annotations
@@ -23,16 +29,20 @@ from pathlib import Path
 from typing import Final
 
 from custodes import __version__
+from custodes.changes import ChangedFiles
 from custodes.config import AuditConfig
 from custodes.reporting.models import (
     DEFAULT_FAIL_ON,
     AuditedTest,
     AuditTestsReport,
+    ChangeReport,
     Finding,
     FindingKind,
     MutationTesting,
+    SandboxReport,
     Severity,
     SourceLocation,
+    sandbox_report,
 )
 from custodes.runtime.base import SuiteRunner
 from custodes.testaudit.checks import audit_test_file
@@ -76,6 +86,7 @@ class SuiteAuditRequest:
         options: Mutation-testing limits and the minimum kill score.
         fail_on: The least serious severity that fails the gate.
         project_root: Working directory of the test runs (default: :func:`project_root`).
+        changed: The changed files of an incremental run (``None``: audit everything).
     """
 
     paths: Sequence[Path]
@@ -85,6 +96,29 @@ class SuiteAuditRequest:
     options: MutationOptions = field(default_factory=MutationOptions)
     fail_on: Severity = DEFAULT_FAIL_ON
     project_root: Path | None = None
+    changed: ChangedFiles | None = None
+
+
+@dataclass
+class _Incremental:
+    """The bookkeeping of an incremental run: which files were audited, how many skipped."""
+
+    changed: ChangedFiles
+    audited: list[str] = field(default_factory=list)
+    skipped: int = 0
+
+    def admits(self, file: Path) -> bool:
+        """Whether ``file`` changed (it is then audited, else counted as skipped)."""
+        if self.changed.contains(file):
+            self.audited.append(str(file))
+            return True
+        self.skipped += 1
+        return False
+
+    def report(self) -> ChangeReport:
+        return ChangeReport.of(
+            self.changed.base, self.changed.merge_base, self.audited, self.skipped
+        )
 
 
 def project_root(paths: Sequence[Path]) -> Path:
@@ -118,7 +152,13 @@ def audit_test_suite(
     draft = _Draft()
     parsed: list[tuple[Path, ast.Module, ImportTable]] = []
     root = request.project_root or project_root(request.paths)
+    incremental = None if request.changed is None else _Incremental(request.changed)
     for file in _test_files(request.paths, draft.errors):
+        if incremental is not None and not incremental.admits(file):
+            unchanged = _read_conftest(file)  # parsed for the mapping only, not checked
+            if unchanged is not None:
+                parsed.append((file, *unchanged))
+            continue
         try:
             audit = audit_test_file(
                 str(file),
@@ -134,7 +174,7 @@ def audit_test_suite(
         draft.findings.extend(audit.findings)
         draft.suppressed.extend(audit.suppressed)
         parsed.append((file, audit.parsed.tree, audit.parsed.imports))
-    mutation = _mutation(request, parsed, draft.errors, runner_factory)
+    mutation, sandbox = _mutation(request, parsed, draft.errors, runner_factory, incremental)
     return AuditTestsReport(
         version=__version__,
         files=draft.files,
@@ -145,6 +185,8 @@ def audit_test_suite(
         mutation=mutation,
         min_mks=request.options.min_mks,
         fail_on=request.fail_on,
+        sandbox=sandbox,
+        changes=None if incremental is None else incremental.report(),
     )
 
 
@@ -195,24 +237,26 @@ def _mutation(
     parsed: list[tuple[Path, ast.Module, ImportTable]],
     errors: list[Finding],
     runner_factory: Callable[[], SuiteRunner] | None,
-) -> MutationTesting:
+    incremental: _Incremental | None = None,
+) -> tuple[MutationTesting, SandboxReport | None]:
+    """Mutation testing, and how its test runs were isolated (``None`` if none ran)."""
     target = request.target
     if target is None:
         return MutationTesting(
             skipped_reason="no --target was given, so only the static checks ran"
-        )
+        ), None
     if not request.mutation:
         return MutationTesting(
             target=str(target), skipped_reason="--no-mutation: only the static checks ran"
-        )
+        ), None
     testing = MutationTesting(requested=True, target=str(target))
     if not os.path.exists(target):
         errors.append(_load_error(str(target), f"no such file or directory: `{target}`", None))
         return testing.model_copy(
             update={"skipped_reason": f"the target `{target}` does not exist"}
-        )
+        ), None
     if runner_factory is None:
-        return testing.model_copy(update={"skipped_reason": "no test runner is available"})
+        return testing.model_copy(update={"skipped_reason": "no test runner is available"}), None
     root = request.project_root or project_root(request.paths)
     targets = read_targets(
         target,
@@ -220,6 +264,20 @@ def _mutation(
         test_directories=sorted({Path(os.path.abspath(p)).parent for p, _, _ in parsed}),
         project_root=root,
     )
+    if incremental is not None:
+        for module in targets.targets:
+            if not incremental.admits(module.path):
+                module.resolution_only = True  # still read, so names through it resolve
+        kept = {str(module.path) for module in targets.targets}
+        targets.ambiguous[:] = [entry for entry in targets.ambiguous if entry[0] in kept]
+        if not kept:
+            return testing.model_copy(
+                update={
+                    "skipped_reason": (
+                        f"no target file changed (compared with {incremental.changed.base})"
+                    )
+                }
+            ), None
     notes = [message for _, message in targets.ambiguous]
     errors.extend(_load_error(path, message, None) for path, message in targets.problems)
     mapping = map_tests(parsed, targets, project_root=root, read_conftest=_read_conftest)
@@ -232,7 +290,7 @@ def _mutation(
         options=request.options,
         display=str,
     )
-    return testing.model_copy(
+    testing = testing.model_copy(
         update={
             "python": runner.python,
             "functions": result.functions,
@@ -241,6 +299,7 @@ def _mutation(
             "notes": notes,
         }
     )
+    return testing, sandbox_report(getattr(runner, "sandbox_used", None))
 
 
 def _read_conftest(path: Path) -> tuple[ast.Module, ImportTable] | None:

@@ -25,7 +25,7 @@ small examples. Come here when you need the exact rules.
 
 1. [Examples of the three spec failures](#1-examples-of-the-three-spec-failures)
 2. [Core concepts](#2-core-concepts)
-3. [Install, the tutorial and the shipped examples](#3-install-the-tutorial-and-the-shipped-examples)
+3. [Install, the tutorials and the shipped examples](#3-install-the-tutorials-and-the-shipped-examples)
 4. [Use cases in detail](#4-use-cases-in-detail)
 5. [Writing good contracts](#5-writing-good-contracts)
 6. [Reading a report](#6-reading-a-report)
@@ -403,15 +403,25 @@ kill score is below the minimum) and `IMPL_UNVERIFIED` (the implementation check
 undecided), when a hard-gate check is undecided, and when undecided mutants could bring the
 kill score below the minimum.
 
-## 3. Install, the tutorial and the shipped examples
+## 3. Install, the tutorials and the shipped examples
 
 ### 3.1 Install
 
-You need Python 3.11 or later. Custodes is tested on Linux with Python 3.11 to 3.15. Its sandbox
-uses POSIX resource limits, so the checks that run code do not work on Windows, and its clean-up
-of left-over processes works only on Linux. macOS is untested.
+You need Python 3.11 or later, on Linux, macOS or Windows. The full test suite runs on Linux with
+Python 3.11 to 3.15; CI also runs the portable tests and the commands on macOS and Windows. The
+checks that only read code work the same on every platform. Code that Custodes runs is isolated
+in the platform's [sandbox mode](#81-sandbox-modes-by-platform): `linux-rlimit` on Linux,
+`posix-basic` on macOS, `subprocess-timeout` on Windows.
 
-**From PyPI**, into a virtual environment or as a stand-alone tool:
+**Custodes is not on PyPI yet.** Until its first release is published, install it from GitHub;
+every command in this reference then works the same:
+
+```bash
+pip install git+https://github.com/saliAlavi/custodes
+uv tool install git+https://github.com/saliAlavi/custodes   # or: a stand-alone command
+```
+
+**From PyPI** (once published), into a virtual environment or as a stand-alone tool:
 
 ```bash
 pip install custodes              # core: works offline, no API key
@@ -774,7 +784,86 @@ $ echo $?
 The contract states the whole behaviour of `fee`, one clause per branch. This is the pattern to
 aim for (see [section 5](#5-writing-good-contracts)).
 
-### 3.3 The shipped examples
+### 3.3 Tutorial: tests that catch bugs
+
+This tutorial takes about two minutes and needs pytest (`pip install pytest`). It runs in the
+three directories of [`docs/examples/test_audit`](examples/test_audit), and every output is the
+one the manual's checker compares
+([manual 7.6](MANUAL.md#76-check-that-your-tests-can-catch-bugs) has them in full).
+
+**Step 1: tests that cannot fail.** In `1_agent_tests`, three tests of `apply_discount` pass
+pytest. The static checks read them without running them:
+
+```console
+$ custodes audit-tests test_pricing.py
+Custodes 0.1.0 audit-tests: 3 tests in 1 file
+
+Findings (2 critical, 1 high, 0 warning, 0 info)
+    CRITICAL (2)
+        CRITICAL  NO_ASSERTIONS  in `test_pricing.py::test_discount_runs`
+...
+    HIGH (1)
+        HIGH  BROAD_EXCEPTION_SWALLOW  in
+        `test_pricing.py::test_a_bad_percent_is_handled`
+...
+Verdict: FAILED
+```
+
+Two tests check nothing: one only calls the function, and one swallows every error in
+`except Exception: pass`.
+
+**Step 2: tests too loose to catch bugs.** In `2_real_asserts`, those two tests assert on real
+results. `--target pricing.py` adds mutation testing. The tests that import `apply_discount` run
+against each of its 23 mutants:
+
+```console
+$ custodes audit-tests test_pricing.py --target pricing.py
+...
+        score: 0.74 (17 killed, 6 survived, 0 unknown of 23 mutants) is below
+        the minimum 0.85
+        Surviving mutants (5 of 6)
+            M003 [relational] line 3: `percent < 0` -> `percent <= 0`
+...
+Verdict: FAILED
+```
+
+Each survivor is a bug that no test notices. Here they are all at the edges of the range: no
+test tries a 0% or 100% discount, or a negative percent.
+
+**Step 3: kill the survivors.** In `3_boundaries`, the tests try those edges. Each expected
+value is taken from the requirement, and each one differs between the original and a
+surviving mutant:
+
+```python
+@pytest.mark.parametrize(
+    ("price", "percent", "expected"),
+    [(1000, 10, 900), (999, 10, 899), (1000, 0, 1000), (1000, 100, 0)],
+)
+def test_the_discounted_price(price, percent, expected):
+    assert apply_discount(price, percent) == expected
+
+
+@pytest.mark.parametrize("percent", [-1, 101])
+def test_a_percent_outside_0_to_100_is_refused(percent):
+    with pytest.raises(ValueError, match="between 0 and 100"):
+        apply_discount(1000, percent)
+```
+
+```console
+$ custodes audit-tests test_pricing.py --target pricing.py
+...
+        score: 1.00 (23 killed, 0 survived, 0 unknown of 23 mutants) meets the
+        minimum 0.85
+
+Verdict: PASSED
+```
+
+An assertion that holds for the original and the mutant alike (`is not None`, `isinstance`,
+`<= 1000`) would have killed none of them. [7.3](#73-custodes-audit-tests-tests_path) lists
+every option: `--changed-only` and `--base` for pull requests, `--python` for the project's
+interpreter, and SARIF output.
+
+### 3.4 The shipped examples
 
 The checkout comes with examples that run as they are. Run the `examples/` commands below from
 the root of the checkout. The benchmark part at the end writes a few small files: put them in
@@ -1250,19 +1339,48 @@ jobs:
 
 The action installs Custodes, runs `custodes audit <paths> <args> --format sarif --output
 custodes.sarif`, uploads the report to code scanning, and then fails the step if the gate failed.
-So the report is uploaded even when the gate fails. Its inputs:
+So the report is uploaded even when the gate fails. With `mode: audit-tests` or `mode: both` it
+runs `custodes audit-tests <tests> [--target <target>] <tests-args>` too (or instead), and
+uploads that report under the category `<category>-tests`. With `base-ref`, both commands get
+`--base <base-ref>` and audit only the files the pull request changed
+([7.2](#72-custodes-audit-path)); check out with `fetch-depth: 0`, or the merge base cannot be
+found and the step stops with exit 2:
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: saliAlavi/custodes@v0.1.0
+        with:
+          mode: both
+          paths: src/specs
+          tests: tests
+          target: src
+          base-ref: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+```
+
+Its inputs:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `paths` | (required) | Files or directories to audit, separated by spaces or newlines. Directories are searched recursively. |
+| `mode` | `audit` | `audit` (the specs in `paths`, as in earlier versions), `audit-tests` (the suite in `tests`), or `both`. Any other value stops the step with exit 2. |
+| `paths` | `""` | Files or directories to audit (modes `audit`, `both`; empty is an error there), separated by spaces or newlines. Directories are searched recursively. |
+| `tests` | `tests` | Test files or directories for `custodes audit-tests`. |
+| `target` | `""` | The code under test (`--target`); empty runs only the static checks of the tests. |
+| `base-ref` | `""` | `--base` for both commands: audit only what changed since the merge base of this ref and `HEAD`. |
+| `min-mks` | `""` | `--min-mks` for both commands; empty keeps the default, 0.85. |
 | `args` | `""` | Extra options for `custodes audit`, separated by spaces, for example `--min-mks 1.0 --timeout-ms 10000`. |
-| `sarif-file` | `custodes.sarif` | Where to write the SARIF report. |
+| `tests-args` | `""` | Extra options for `custodes audit-tests`, for example `--fail-on critical --jobs 2`. |
+| `sarif-file` | `custodes.sarif` | Where to write the SARIF report of `audit`. |
+| `tests-sarif-file` | `custodes-tests.sarif` | Where to write the SARIF report of `audit-tests`. |
 | `upload-sarif` | `"true"` | `"false"` writes the report without uploading it. |
 | `category` | `custodes` | The code scanning category. An upload replaces the alerts of the last upload with the same category, and a job can upload each category only once, so each use of the action in a workflow (each job, matrix leg or step that audits other paths) needs its own. |
 | `python-version` | `"3.12"` | The Python version Custodes runs on. |
 | `version` | `""` | A Custodes version to install from PyPI. Empty installs Custodes from the action's own source, which matches the ref you pinned. |
 
-Its outputs are `exit-code` (0, 1 or 2) and `sarif-file`. Without code scanning, set
+Its outputs are `exit-code` (0, 1 or 2; in mode `both` the larger of the two commands' codes),
+`audit-exit-code`, `tests-exit-code`, `sarif-file` and `tests-sarif-file`. Without code scanning, set
 `upload-sarif: "false"`. The job still fails when the gate fails, and the step log shows only
 Custodes' one-line summary. To see the full report in the log, run `custodes audit <paths>` as a
 plain step instead.
@@ -1444,17 +1562,21 @@ Code hook that audits every edited file, and how to catch an agent that changes 
 instead of fixing the code, see
 [chapter 6 of the manual](MANUAL.md#6-custodes-with-ai-coding-agents).
 
-**Situation.** An agent writes functions with contracts. You want it to check its own contracts
-while it works, and to stop only when they are strong.
+**Situation.** An agent writes tests, or functions with contracts. You want it to check its own
+tests and contracts while it works, and to stop only when they would catch bugs.
 
 **Why Custodes helps.** `custodes mcp` is an MCP (Model Context Protocol) server. It gives the
-agent four tools that return structured JSON, including an ordered list of what to fix next
+agent five tools that return structured JSON, including an ordered list of what to fix next
 (`next_steps`) and a clear stop rule.
 
-**Install the Claude Code plugin.** The plugin registers the server and adds a skill,
-`audit-specs` (`/custodes:audit-specs`). The skill tells Claude when to audit a spec, to fix what
-the audit finds in the order of `next_steps`, and never to weaken a contract to make it pass. In
-Claude Code:
+**Install the Claude Code plugin.** The plugin registers the server and adds two skills:
+- `audit-tests` (`/custodes:audit-tests`) tells Claude to audit the tests it writes or changes,
+  and to kill surviving mutants with tests whose expected values tell the bug apart. It must
+  never use trivial assertions, and never delete, skip or loosen a test.
+- `audit-specs` (`/custodes:audit-specs`) tells Claude when to audit a spec, to fix what the
+  audit finds in the order of `next_steps`, and never to weaken a contract to make it pass.
+
+In Claude Code:
 
 ```text
 /plugin marketplace add saliAlavi/custodes
@@ -1464,7 +1586,11 @@ Claude Code:
 From a shell, the same is `claude plugin marketplace add saliAlavi/custodes` and then
 `claude plugin install custodes@custodes`. The plugin starts the server with
 `uvx --from custodes==0.1.0 custodes mcp`, so it needs [uv](https://docs.astral.sh/uv/) on your
-`PATH`. The first start downloads that version of Custodes from PyPI. Its tools then appear to
+`PATH`. The first start downloads that version of Custodes from PyPI. **Until Custodes is on
+PyPI**, that download fails and the server does not start (the skills still load); register the
+server from GitHub instead, with
+`claude mcp add --transport stdio --scope user custodes -- uvx --from git+https://github.com/saliAlavi/custodes custodes mcp`.
+Its tools then appear to
 the model as `mcp__plugin_custodes_custodes__audit_python_spec` and so on, and `/mcp` lists the
 server as `plugin:custodes:custodes`. The plugin's files are in
 [`plugins/custodes`](../plugins/custodes) in the Custodes repository. What has been tested:
@@ -1473,7 +1599,7 @@ server as `plugin:custodes:custodes`. The plugin's files are in
   `claude plugin marketplace add` and `claude plugin install` work on a local copy of the
   repository;
 - the plugin's server command, with a local wheel in place of the PyPI download, starts and
-  serves the four tools to the MCP Python SDK's client.
+  serves the five tools to the MCP Python SDK's client.
 
 Installing from GitHub, and a Claude Code session in which the model uses the tools and the
 skill, have not been tested yet.
@@ -1536,31 +1662,49 @@ Edit Config opens it). On macOS the file is
 
 After you save the file, quit Claude Desktop completely and start it again. A desktop app does
 not start from your shell and may not see your `PATH`, so give the absolute path of the console
-script. Claude Desktop runs on macOS and Windows, while Custodes is tested only on Linux
-([3.1](#31-install)). It is untested on macOS. On Windows the three tools that run code
-(`audit_python_spec`, `verify_python_impl`, `score_spec_rlvr`) cannot work, because the
-sandbox needs POSIX signals and resource limits. For Cursor and other editors, see the
-client's own documentation for where its MCP configuration lives.
+script. Claude Desktop runs on macOS and Windows. There the three tools that run code
+(`audit_python_spec`, `verify_python_impl`, `score_spec_rlvr`) run it with less isolation than
+on Linux ([8.1](#81-sandbox-modes-by-platform)), and the `sandbox` field of the
+`audit_python_spec` result says which. For Cursor and other editors, see the client's own
+documentation for where its MCP configuration lives.
 
 Custodes' server has been tested only with the MCP Python SDK's client (as in the example
 below, and in the plugin test above). No other client, Claude Code included, has used its tools
 yet.
 
-**The four tools.** They take Python source code as strings, run offline, and publish an output
-schema.
+**The five tools.** They run offline and publish an output schema. `audit_tests` takes paths in
+your project, because tests need their project to run. The four contract tools take Python
+source code as strings.
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `audit_python_spec` | `source_code`, `fn_name` (optional), `min_mks` (default 0.85) | Engines 1, 4 and 2, like `custodes audit`. Returns `passed`, `failure_reasons`, `next_steps`, `load_errors`, and per function the vacuity checks, the verification status with any counterexample, the MKS with up to 5 surviving mutants, and all findings. |
+| `audit_tests` | `tests` (files or directories), `target` (optional), `min_mks` (default 0.85), `project_root`, `python`, `max_mutants` (default 50), `changed_only` or `base` (optional) | Like `custodes audit-tests` ([7.3](#73-custodes-audit-tests-tests_path)). Returns `passed`, `failure_reasons`, `next_steps`, and `findings`. Each finding has `finding_kind`, `severity`, `file`, `line`, `test`, a one-sentence `reason`, a `fix`, and a `witness` or, for `WEAK_TEST_SUITE`, the first survivor's `mutant_diff`. Per target function it returns the kill score with up to 5 surviving and 5 undecided mutants (change and diff). It also returns `mutation`, `changes` and `sandbox`. Relative paths start at `project_root` (default: the nearest directory above the first test path with a `pyproject.toml`, `setup.cfg`, `setup.py`, `pytest.ini` or `tox.ini`, else the server's working directory), and with `project_root` the result's paths are relative to it. `python` is the interpreter that runs the tests. It needs pytest and the project's dependencies, not Custodes, and the default is the server's own. Tool errors: no test file could be read, `changed_only` with `base`, a git error. |
+| `audit_python_spec` | `source_code`, `fn_name` (optional), `min_mks` (default 0.85), `libraries` (optional: `icontract`, `deal`; [5.5](#55-contracts-written-with-icontract-or-deal)) | Engines 1, 4 and 2, like `custodes audit`. Returns `passed`, `failure_reasons`, `next_steps`, `load_errors`, and per function the vacuity checks, the verification status with any counterexample, the MKS with up to 5 surviving mutants, and all findings. |
 | `diff_python_specs` | `source_a`, `source_b`, `fn_name` | Engine 3: `equivalent`, `status`, both query statuses and each disagreement with its witness. Nothing is executed. |
 | `verify_python_impl` | `source_code`, `fn_name` (optional) | Engine 4 only. It does **not** check the contract itself, so a vacuous contract verifies (see [1.1](#11-vacuous-specs)). For a proof, `cross_check_samples` gives the inputs the cross-check ran (0 when it could not run). |
 | `score_spec_rlvr` | `candidate_source`, `gold_source`, `fn_name` | The RLVR reward of [4.6](#46-rlvr-a-reward-for-spec-writing-models). |
 
-**The loop and the stop rule.** The server tells the agent this workflow:
+**The loop and the stop rule.** The server tells the agent two workflows. For contracts:
 
 1. Write the typed function and its contract.
 2. Call `audit_python_spec` with the whole module (`min_mks=1.0` for the strictest gate).
 3. Follow `next_steps` in order.
+4. Repeat until **`passed` is true and `next_steps` is empty**.
+
+For tests:
+
+1. After writing or changing tests, call `audit_tests` with the test files and, as `target`,
+   the code they test.
+2. Follow `next_steps` in order:
+   - files that could not be read;
+   - findings that fail the gate (CRITICAL first);
+   - functions that could not be mutation-tested;
+   - each surviving mutant, which a test must kill: its expected value must differ between the
+     original and the mutant;
+   - undecided mutants that could hide a low score;
+   - warnings.
+3. Never add an assertion that holds for both the original and the mutant. Never delete,
+   skip or loosen a test, and never mock the code under test.
 4. Repeat until **`passed` is true and `next_steps` is empty**.
 
 The stop rule is stricter than the gate. `next_steps` lists every surviving mutant (up to 5, then
@@ -1602,7 +1746,7 @@ With the weak `fee.py` of tutorial step 2:
 
 ```console
 $ python call_audit.py fee.py
-tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
+tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr, audit_tests
 {
   "passed": false,
   "failure_reasons": [
@@ -1624,7 +1768,7 @@ With the final `fee.py` of tutorial step 6, the agent can stop:
 
 ```console
 $ python call_audit.py fee.py
-tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr
+tools: audit_python_spec, diff_python_specs, verify_python_impl, score_spec_rlvr, audit_tests
 {
   "passed": true,
   "failure_reasons": [],
@@ -2996,7 +3140,8 @@ Verdict: PASSED
   or something else (bound again later, or bound inside an `if` block) is a load error for each
   function it decorates ("Custodes cannot tell whether it attaches a contract, so this function
   is not audited").
-  Names bound only to another library (for example `icontract.ensures`) are not contracts.
+  Names bound only to another library (for example `icontract.ensure`) are not contracts,
+  unless `--libraries` reads that library ([5.5](#55-contracts-written-with-icontract-or-deal)).
 - Parameters must be plain positional parameters with type annotations, and the return type
   must be annotated.
 - A function with a contract that is defined again later in the same module is an error. So is
@@ -3205,6 +3350,61 @@ It passes with MKS 1.00, and the 5% branch is never checked. The 9 "equivalent" 
 6 mutants of `return amount // 20`, which no allowed input reaches, and 3 changes to the test
 `amount < 100` (`if True`, `amount <= 100`, `amount < 101`), which no allowed input can tell
 apart. A high `equivalent` count is the sign to look for.
+
+### 5.5 Contracts written with icontract or deal
+
+With `--libraries icontract`, `--libraries deal` or both (`AuditConfig.contract_libraries`),
+`custodes audit` and `custodes diff` also read the decorators of those libraries (ADR 0026). The
+lambda in each decorator becomes a clause and goes through the same checks as a `@requires` or
+`@ensures` clause. Reading is static: neither library is imported, and neither needs to be
+installed for its contracts to be read. To run the code (cross-checks, dynamic mode), the
+library must be installed where Custodes runs. Without it, the cross-check is reported as
+`PROOF_UNCHECKED` ("No module named 'deal'"), and a function outside the symbolic subset is not
+verified.
+
+| Decorator | Read as | The lambda's parameters |
+|---|---|---|
+| `@icontract.require(lambda x, y: ...)` | precondition | any of the function's parameters (icontract passes them by name) |
+| `@icontract.ensure(lambda result, x: ...)` | postcondition | any of the function's parameters, and `result` |
+| `@deal.pre(lambda x, y: ...)` | precondition | exactly the function's parameters, in order, or `_` (`lambda _: _.x > 0`). deal passes the call's arguments as given, by position or by name. |
+| `@deal.post(lambda r: ...)` | postcondition | one parameter, the return value (any name except `_`) |
+| `@deal.ensure(lambda x, y, result: ...)` | postcondition | the function's parameters in order, then `result`, or `_` (`_.result`) |
+| `@deal.has(...)`, `@deal.pure`, `@deal.safe`, `@deal.example(...)` | nothing | they say nothing about values (`safe` says the function never raises, which Custodes requires anyway). Alone, they do not make a function audited. |
+
+The decorators may be spelled `icontract.require`, `ic.require` (after `import icontract as
+ic`), `require` (after `from icontract import require`), or through a module-level variable
+(`positive = deal.pre(lambda x: x > 0)`, used as `@positive`). Clauses keep the decorator order,
+mixed with Custodes' own clauses. In a lambda, `deal.implies(a, b)` is Custodes' `implies(a, b)`.
+The other arguments (`description`, `enabled`, `error`; `message`, `exception`) do not change
+the condition and are ignored. A contract with `enabled=False` is still read.
+
+A function whose contract Custodes cannot read completely is a CRITICAL `UNSUPPORTED_SPEC` load
+error that names the decorator and the reason, and the function is not audited at all. This
+happens for:
+- a condition that is not a lambda;
+- `OLD` or `@icontract.snapshot`;
+- lambda defaults or `*args`;
+- lambda parameters that break the library's convention above;
+- a name in the lambda that is a parameter of the function but not of the lambda (when the
+  contract runs, it is a module global);
+- Custodes' clause helpers (`forall`, `implies`, ...) not imported from deal;
+- a builtin the module rebinds;
+- comprehensions;
+- `@deal.raises` and `@deal.reason` (Custodes does not model the exceptions a contract
+  allows);
+- `@deal.chain`, `@deal.inherit`, `@deal.dispatch`, invariants, and any other member of the
+  library used as a decorator.
+
+Contracts on methods or nested functions, and contracts applied by a call (`deal.pre(...)(g)`),
+are reported as for Custodes' own decorators ([5.2](#52-what-custodes-reads)).
+
+Without `--libraries`, nothing of the library is read. A function whose only contracts are its
+decorators is skipped. It is counted in the report's `unread_contracts` (`{"deal": 1}`), and the
+terminal report and stderr name the option that reads it:
+`not audited: 1 function with deal contracts, which are read only with --libraries deal`. A
+function that also has Custodes clauses is a load error: auditing them alone would report a
+partial contract as complete. [Manual 7.7](MANUAL.md#77-contracts-written-with-icontract-or-deal)
+has a worked example.
 
 ## 6. Reading a report
 
@@ -3439,8 +3639,20 @@ way is genuine; "no witness within the bound" is reported as `UNKNOWN`, never as
 `custodes audit --format json` writes the report's fields followed by the verdict:
 
 ```text
-tool, version, files, functions[], errors[], min_mks, passed, failure_reasons
+tool, version, files, functions[], errors[], min_mks, sandbox, changes, unread_contracts,
+passed, failure_reasons
 ```
+
+`unread_contracts` maps a contract library that was not enabled to the number of functions whose
+only contracts it wrote ([5.5](#55-contracts-written-with-icontract-or-deal)); `{}` when there
+are none.
+
+`changes` is `null` unless the run was incremental (`--changed-only`, `--base`; see
+[7.2](#72-custodes-audit-path)).
+
+`sandbox` says how the code that ran was isolated: `mode`, `memory_limit`, `cpu_limit`,
+`process_cleanup` and `warnings` ([8.1](#81-sandbox-modes-by-platform)). It is `null` when no code
+ran (SMT-LIB2 files, or no function had an implementation to run).
 
 Each entry of `functions` has `function`, `location`, `preconditions`, `postconditions`,
 `uses_real_abstraction`, `vacuity` (`checks`, `findings`, `halted_early`), `verification`
@@ -3489,6 +3701,22 @@ exist or cannot be read is a CRITICAL load error, and the other paths are still 
 | `--max-mutants <int>` | `50` (at least 1) | Most mutants evaluated per function. |
 | `--samples <int>` | `200` (at least 1) | Inputs sampled per function in dynamic mode. |
 | `--seed <int>` | `42` (range 0 to 4294967295) | Random seed for Z3 and the input samplers. |
+| `--sandbox-mode <auto\|linux-rlimit\|posix-basic\|subprocess-timeout>` | `auto`: the strongest the platform has | Isolation of the code that runs ([8.1](#81-sandbox-modes-by-platform)). A mode stronger than the platform's is a usage error (exit 2). |
+| `--libraries <list>` | none | Also read the contracts of these libraries, comma-separated: `deal`, `icontract` ([5.5](#55-contracts-written-with-icontract-or-deal)). An unknown name is a usage error (exit 2). |
+| `--changed-only` | off | Audit only the files among the paths that changed since `HEAD`: staged, unstaged and untracked (not ignored) ones. |
+| `--base <ref>` | none | Audit only the files among the paths changed since the merge base of `<ref>` and `HEAD`, committed or not. |
+
+**Incremental runs** (`--changed-only`, `--base`; ADR 0025). git runs in the current directory,
+which must be inside the repository. A renamed file counts under its new name; deleted files
+are not audited. A file named on the command line that did not change is skipped too, but a
+path that does not exist is still a CRITICAL load error. The report gets a `changes` object
+(`base`, `merge_base`, `audited`, `skipped`, `no_targets`), and the terminal shows it as
+`changes: 1 changed file audited, 2 unchanged skipped (compared with main at 3f2c…)`. When no
+changed file is among the paths, the verdict is `NO_TARGETS` and the exit code 0, with
+`warning: NO_TARGETS: no changed file to audit (...)` on stderr. Not inside a work tree, a ref
+that does not name a commit (in a shallow clone: fetch it, or use `fetch-depth: 0`), a
+repository without commits, no common ancestor, both options at once, or git missing: an
+`error:` line and exit 2.
 
 Exit codes: 0 when the gate passes, 1 when it fails, 2 when nothing could be loaded (every path
 failed to load, or `--fn` matched nothing) or on a usage or internal error. An audit that finds
@@ -3529,9 +3757,11 @@ pytest against each mutant. Walkthrough: [Manual 7.6](MANUAL.md#76-check-that-yo
 | `-j, --jobs <int>` | `1` | Test runs at the same time. All runs use the project directory as their working directory, so with more than 1, tests that write files there (instead of in `tmp_path`) can disturb each other and change the result; tests that keep to their own temporary files give the same result for any value. |
 | `--python <str>` | this interpreter | The interpreter that runs the tests. It needs pytest (and your project's dependencies), not Custodes. |
 | `--test-timeout <float>` | `300` seconds (at least 1, finite) | Time limit of the run on the original code; each mutant run gets `max(10, 3 × that run + 5)` seconds, at most this. |
-| `--memory-mb <int>` | `4096` (at least 64) | Address-space limit of one test run, in MiB. |
+| `--memory-mb <int>` | `4096` (at least 64) | Address-space limit of one test run, in MiB (in `linux-rlimit` mode only). |
 | `--timeout-ms <int>` | `5000` | Per-query Z3 timeout of the static checks. |
 | `--seed <int>` | `42` | Seed for Z3 and for Hypothesis (passed as `--hypothesis-seed`). |
+| `--sandbox-mode <auto\|linux-rlimit\|posix-basic\|subprocess-timeout>` | `auto` | Isolation of the test runs ([8.1](#81-sandbox-modes-by-platform)). The report's `sandbox` field names it; it is `null` when no test ran. |
+| `--changed-only`, `--base <ref>` | off | An incremental run, as for [`audit`](#72-custodes-audit-path): the static checks cover the changed test files only, and mutation testing the functions of changed target files only, run with every test file that uses them (changed or not). Unchanged target files are still read, so that names re-exported through them resolve. With no changed target file, mutation testing is skipped and does not fail the gate; with no changed test or target file, the verdict is `NO_TARGETS`. |
 
 **Which files are targets.** Every `.py` file under `--target`, except test files (`test_*.py`,
 `*_test.py`), `conftest.py`, files under an audited test path that lies inside the target
@@ -3653,6 +3883,7 @@ parameters are matched with spec A's by position.
 | `--fn <str>` | none | Compare this function; without it each file must hold exactly one function with a contract. |
 | `-f, --format <terminal\|json>` | `terminal` | Output format. |
 | `--timeout-ms <int>` | `5000` | Per-query Z3 timeout in milliseconds. |
+| `--libraries <list>` | none | Also read the contracts of these libraries: `deal`, `icontract` ([5.5](#55-contracts-written-with-icontract-or-deal)). |
 
 Exit codes: 0 when the specs are proved equivalent, 1 when they are inequivalent or the solver
 could not decide, 2 on errors (for example a file that does not exist).
@@ -3689,10 +3920,52 @@ Runs the RLVR benchmark: scores the gold specs, the traps, or LLM candidates
 | `--model <str>` | none | Score LLM-generated candidate specs from this model instead of the gold specs (needs the `[llm]` extra). Cannot be combined with `--evaluate-traps`. |
 | `--samples <int>` | 5 | Candidates per task; only with `--model`. |
 | `--timeout-ms <int>` | `5000` | Per-query Z3 timeout in milliseconds. |
+| `--report-md <path>` | none | Also write the run as a Markdown report (below). The directory must exist. |
 
-Exit codes without `--model`: 0 when every gold spec scores exactly 1.0 and (with
-`--evaluate-traps`) every trap is caught, 1 otherwise. With `--model`: 0 once every task is
-scored. 2 on errors, including (after the report) a task that could not be generated or scored.
+Exit codes without `--model`: 0 when every gold spec scores exactly 1.0, (with
+`--evaluate-traps`) every trap is caught, and every test-suite task is judged as planted; 1
+otherwise. With `--model`: 0 once every task is scored. 2 on errors, including (after the
+report) a task that could not be generated or scored, and a report that cannot be written.
+
+**Suites.** `--suite starter` is the 25-task RLVR suite. `--suite regression` is a small
+offline corpus for CI: 2 spec tasks with vacuous, tautological, weak and inequivalent traps,
+and 5 test-suite tasks. One of these is a good suite; in the other four the tests check
+nothing, assert a tautology, mock the code they test, or are too loose. A suite file holds
+two kinds of records, one per line
+([`bench/datasets/README.md`](../src/custodes/bench/datasets/README.md) has the formats):
+- spec tasks, which are scored with the RLVR reward;
+- test-suite tasks (`"kind": "tests"`). Each is a module, its tests, and the failure modes
+  planted in them, and is audited with `audit-tests` with its module mutated. It is caught
+  when every planted mode is reported, or, with nothing planted, when its audit passes. With
+  `--model`, test-suite tasks are not scored: the model writes specs, not tests. The report
+  says how many were skipped.
+
+**The Markdown report** (`--report-md`) has these sections:
+1. The verdict, with the gold, trap and test-suite counts, or the model's mean rewards.
+2. A table of failure modes: how many gold specs, traps, test suites or candidates showed
+   each one. `VACUOUS_PRECONDITION`, `TAUTOLOGICAL_POSTCONDITION`, `WEAK_SPEC`,
+   `TAUTOLOGICAL_ASSERTION`, `NO_ASSERTIONS`, `OVER_MOCKED_TEST` and `UNKNOWN` are always
+   listed; other modes are listed when they occur. For a scored spec, the modes are:
+   - its gate failure;
+   - `IMPL_VIOLATION`: the reference implementation breaks it;
+   - `WEAK_SPEC`: its kill score is below the minimum;
+   - `PRECONDITION_DISAGREEMENT` and `POSTCONDITION_DISAGREEMENT`: proved differences from
+     the gold;
+   - `UNKNOWN`: an undecided check, which is never counted as a pass.
+
+   For a test suite, the modes are the finding kinds of its audit.
+3. A row for each gold spec, trap, candidate and test suite.
+4. Up to 10 surviving mutants (each spec or suite keeps 3), picked round-robin. Each shows the
+   changed code as a diff and, for specs, a witness.
+5. What reproduces the run: the command, the time, the versions of Custodes, Python,
+   `z3-solver` and pytest, the platform, the random seed, the Z3 time limit, the most mutants
+   per function, the minimum kill score, the sandbox mode, and with `--model` the model and
+   its samples.
+
+The report has no wall-clock times, so the same inputs and versions give the same bytes,
+except for the time. When `SOURCE_DATE_EPOCH` is set (seconds since 1970, the
+reproducible-builds convention), the time comes from it, and the whole file is the same. A
+value that is not a whole number is a usage error (exit 2).
 
 ### 7.7 `custodes mcp`
 
@@ -3729,7 +4002,9 @@ accepts all of them. The object is immutable and validated.
 | `min_mks` | 0.85 | `audit --min-mks` | The MKS the gate requires (0 to 1). |
 | `exec_timeout_s` | 2.0 | | Wall-clock limit of one sandboxed call, in seconds: a finite number above 0 and at most 31,536,000 (one year, `MAX_EXEC_TIMEOUT_S`). |
 | `exec_total_timeout_s` | 120.0 | | Wall-clock limit of one sandbox worker, in seconds; same range. |
-| `exec_memory_mb` | 2048 | | Address-space limit (`RLIMIT_AS`) of the worker, 64 to 8,796,093,022,207 (`MIN_EXEC_MEMORY_MB`, `MAX_EXEC_MEMORY_MB`); the bare worker already maps about 250 MB under a locale such as `en_US.UTF-8` (glibc maps its locale archive), about 35 MB under `LANG=C`. |
+| `sandbox_mode` | `None` | `--sandbox-mode` | `None` for the strongest mode of the platform, or `"linux-rlimit"`, `"posix-basic"`, `"subprocess-timeout"` ([8.1](#81-sandbox-modes-by-platform)). A mode stronger than the platform's raises `SandboxModeError` when the sandbox starts. |
+| `contract_libraries` | `()` | `--libraries` | Contract libraries whose decorators are read too: `"deal"`, `"icontract"` ([5.5](#55-contracts-written-with-icontract-or-deal)). Stored sorted, without repeats. |
+| `exec_memory_mb` | 2048 | | Address-space limit (`RLIMIT_AS`, in `linux-rlimit` mode only) of the worker, 64 to 8,796,093,022,207 (`MIN_EXEC_MEMORY_MB`, `MAX_EXEC_MEMORY_MB`); the bare worker already maps about 250 MB under a locale such as `en_US.UTF-8` (glibc maps its locale archive), about 35 MB under `LANG=C`. |
 | `default_int_bound` | 1000 | | Magnitude used to *sample* integers that have no domain bounds. It does not restrict Z3 queries. |
 | `quantifier_bound` | 8 | | Range limit of the bounded-quantifier retry (1 to 64). |
 | `minimize_witnesses` | `True` | | Ask Z3 for small witnesses. |
@@ -4027,7 +4302,8 @@ reporting does not use the patched names, so it cannot be corrupted that way.
 
 **The sandbox is not a security boundary.** Engines 2 and 4 run your implementation and its
 mutants in a worker process with a per-call timeout, an overall time limit, memory and CPU
-limits, and no core dumps. It has **no filesystem or network isolation**. Code under audit can
+limits where the platform has them ([8.1](#81-sandbox-modes-by-platform)), and no core dumps. It
+has **no filesystem or network isolation**. Code under audit can
 read and write your files and use the network. Never audit untrusted code, and never let an
 agent send untrusted code to the MCP tools. (Reading a spec never runs it: files are parsed with
 `ast` or an s-expression reader.)
@@ -4037,9 +4313,46 @@ the `[llm]` extra, credentials and network access; two runs can give different c
 have been tested with fake clients and the real SDKs against a local fake transport, not against
 the live APIs.
 
-**Platform.** Custodes needs Python 3.11 or later and is tested on Linux with Python 3.11 to
-3.15. The sandbox uses POSIX resource limits, and its clean-up of escaped processes works
-on Linux only.
+### 8.1 Sandbox modes by platform
+
+Custodes needs Python 3.11 or later. The full test suite runs on Linux with Python 3.11 to 3.15;
+CI also runs the portable tests and the commands on macOS and Windows. Reading code (contracts,
+SMT-LIB2, test files) and every Z3 query work the same on every platform. Running code does not:
+each platform has its own *sandbox mode* (ADR 0024).
+
+| Mode | Platform | Memory | CPU time | Per-call time-out | Processes the code started |
+|---|---|---|---|---|---|
+| `linux-rlimit` | Linux | `RLIMIT_AS` (`exec_memory_mb`, `--memory-mb`) | `RLIMIT_CPU` | a `SIGALRM` interrupts the call | the process group is killed, then the processes that left it are found by a token in their environment (`/proc`) |
+| `posix-basic` | macOS and other POSIX systems | none (macOS ignores `RLIMIT_AS`) | `RLIMIT_CPU` | a `SIGALRM` interrupts the call | the process group is killed |
+| `subprocess-timeout` | Windows | none | none | a timer thread interrupts Python code; a call blocked in a system call is ended with its worker by the watchdog | the run's job object is closed, which ends every process in it (`taskkill /T /F` if no job object could be made) |
+
+In every mode, every call, worker and test run has its wall-clock limit, and a call that runs
+over it is a time-out, never a pass. `--sandbox-mode` (or `AuditConfig.sandbox_mode`) selects a
+weaker mode than the platform's, for example to see on Linux what a Windows user gets. A stronger
+one is refused, never quietly replaced.
+
+A report that ran code names the mode in its `sandbox` field, and `warnings` lists, one fixed
+sentence each, what the mode does not protect against that `linux-rlimit` does:
+
+```json
+"sandbox": {
+  "mode": "posix-basic",
+  "memory_limit": false,
+  "cpu_limit": true,
+  "process_cleanup": "process-group",
+  "warnings": [
+    "no memory limit: code that allocates without bound is stopped only by the time limits",
+    "processes that user code starts and that leave its process group (a new session, a double fork) are not ended"
+  ]
+}
+```
+
+The terminal report prints these warnings above the verdict, and the one-line summary of
+`--output` adds `sandbox: posix-basic (2 warnings)`; in `linux-rlimit` mode neither appears.
+SARIF has the same object in `runs[0].properties.custodes.sandbox` and one
+`toolExecutionNotifications` entry at level `warning` per warning. A weaker mode never changes a
+verdict by itself, but code that exhausts memory where there is no memory limit can slow the
+machine down until a time limit stops it.
 
 ## 9. Troubleshooting and FAQ
 
@@ -4178,7 +4491,7 @@ No. The sandbox is not a security boundary ([section 8](#8-limits-when-not-to-tr
 | [`SPECS.md`](../SPECS.md) | The product specification. |
 | [`CHANGELOG.md`](../CHANGELOG.md) | User-visible changes per version. |
 | [`src/custodes/bench/datasets/README.md`](../src/custodes/bench/datasets/README.md) | The benchmark suite format and the rules of the self-test. |
-| [`examples/`](../examples/) | The shipped examples of [3.3](#33-the-shipped-examples). |
+| [`examples/`](../examples/) | The shipped examples of [3.4](#34-the-shipped-examples). |
 | [`action.yml`](../action.yml) | The reusable GitHub Action of [4.2](#42-a-ci-gate-in-github-actions-with-sarif-code-scanning). |
 | [`plugins/custodes/`](../plugins/custodes/) | The Claude Code plugin of [4.3](#43-an-ai-coding-agent-loop-in-claude-code-mcp): the MCP server configuration and the `audit-specs` skill. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | How to set up, test and submit a change, and how a release is made. |

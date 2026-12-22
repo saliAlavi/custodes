@@ -54,6 +54,10 @@
 | F-044 | Test suite portable to the C locale (GitHub's runners): the reward test that relied on a 64 MB limit stopping the worker is split | done | tests/interpreter_footprint.py, tests/test_reward_unit.py, tests/test_sandbox.py | tests/test_reward_unit.py, tests/test_sandbox.py | 2026-12-20 |
 | F-045 | `custodes audit-tests`: static checks of test suites and mutation testing of the functions they import (expansion spec v0.2, milestone 1) | done | testaudit/, runtime/{pytest_runner,pytest_bootstrap,processes}.py, runtime/base.py, engines/mutants.py, reporting/, cli.py, api.py | tests/test_audit_tests_{static,mutation,cli}.py, tests/test_{sarif,terminal,manual}.py | 2026-12-20 |
 | F-046 | License changed back to Apache-2.0, with a NOTICE file (replaces F-042's MITNC-1.0) | done | LICENSE, NOTICE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
+| F-047 | Linux, macOS and Windows: sandbox modes (`linux-rlimit`, `posix-basic`, `subprocess-timeout`) reported in every report that ran code (expansion spec v0.2, milestone 2) | in-progress | runtime/{capabilities,windows_job,processes,worker,sandbox,pytest_runner,pytest_bootstrap}.py, reporting/, config.py, cli.py, mcp_server.py, .github/workflows/ci.yml | tests/test_sandbox_modes.py, tests/test_sandbox.py, tests/test_sarif.py | 2026-12-22 |
+| F-048 | Incremental runs: `--changed-only` / `--base REF` on `audit` and `audit-tests`, `NO_TARGETS`, and the action's `mode`, `base-ref`, `min-mks` inputs (expansion spec v0.2, milestone 3) | in-progress | changes.py, api.py, testaudit/suite.py, reporting/, cli.py, action.yml | tests/test_changes.py, tests/test_github_action.py | 2026-12-22 |
+| F-049 | icontract and deal contracts read as clauses with `--libraries` (expansion spec v0.2, milestone 4) | done | adapters/{library_contracts,python_adapter,base,smtlib_adapter}.py, ir/{module_scope,schema,z3_encoder}.py, engines/mutation.py, config.py, api.py, reporting/, cli.py | tests/test_library_contracts.py, tests/fixtures/libraries/ | 2026-12-22 |
+| F-050 | Benchmark report (`bench --report-md`), failure modes, test-suite tasks and the offline regression corpus; the MCP tool `audit_tests`; the plugin's `audit-tests` skill; documents that open with the test audit (expansion spec v0.2, milestone 5) | in-progress | bench/{failure_modes,schema,reward,runner}.py, bench/datasets/regression.jsonl, reporting/{markdown,terminal}.py, mcp_server.py, mcp_test_audit.py, cli.py, errors.py, plugins/custodes/, .github/workflows/ci.yml | tests/test_bench_report.py, tests/test_mcp_audit_tests.py, tests/test_mcp_server.py, tests/test_packaging.py | 2026-12-22 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1213,3 +1217,268 @@
   - Not verified until the change is pushed: GitHub's license detection and PyPI's display.
   - Commit d9922a0 carries Apache-2.0, and commits d253c05 to 94ebdec carry MITNC-1.0.
   - Nothing here is legal advice.
+
+### F-047 Linux, macOS and Windows: sandbox modes  (status: in-progress)
+- What: Custodes imports and runs its static checks on every platform. Code it runs
+  (implementations, mutants, test suites) is isolated as well as the platform allows, and
+  every report that ran code says how, and what that mode does not protect against.
+- Where:
+  - `runtime/capabilities.py` (new): `PlatformFeatures`, `SandboxMode`, `SandboxCapabilities`
+    (with `process_cleanup` and fixed-sentence `warnings`), `current_features`,
+    `strongest_mode`, `sandbox_capabilities`.
+  - `runtime/windows_job.py` (new, Windows only): job objects through `ctypes`.
+  - `runtime/processes.py`: `start_contained` / `ContainedProcess` (a new session and `killpg`
+    on POSIX; a job object, else `taskkill /T`, on Windows).
+  - `runtime/worker.py`: protocol 2 (`memory_mb`, `cpu_s` may be `null`; `alarm`), and a
+    timer-thread alarm with a per-call ticket.
+  - `runtime/sandbox.py` and `runtime/pytest_runner.py`: they use the mode and expose
+    `capabilities` and `sandbox_used`.
+  - `runtime/pytest_bootstrap.py`: platform guards.
+  - `reporting/models.py`: `SandboxReport`, plus `AuditReport.sandbox` and
+    `AuditTestsReport.sandbox`.
+  - Terminal output (the mode's warnings, and a summary note), SARIF
+    (`run.properties.custodes.sandbox` plus `toolExecutionNotifications`), and the MCP
+    `AuditResult.sandbox`.
+  - `config.py`: `AuditConfig.sandbox_mode`.
+  - `cli.py`: `--sandbox-mode` on `audit` and `audit-tests`.
+  - `errors.SandboxModeError`.
+  - `reporting/sarif._file_uri`: drive and UNC paths in the fallback.
+  - CI: `mypy --platform win32` and `--platform darwin` in the lint job, and a `portable` job
+    on `macos-latest` and `windows-latest` with Python 3.11 and 3.14.
+- How to use: nothing to do; `custodes audit` and `audit-tests` pick the platform's mode.
+  `--sandbox-mode posix-basic|subprocess-timeout` forces a weaker one.
+- Tests:
+  - `tests/test_sandbox_modes.py` (new):
+    - mode selection for injected Linux, macOS, Windows and Windows-without-job-objects
+      features;
+    - a weaker mode, refusal of a stronger one, detection on this machine;
+    - real workers in the forced weaker modes: no memory limit, a CPU limit only in
+      `posix-basic`, a busy loop interrupted by the timer thread, a swallowed interrupt and
+      a blocked call ending as time-outs;
+    - real pytest runs in both weaker modes;
+    - the `sandbox` field of `audit` and `audit-tests` reports (`None` when nothing ran);
+    - SARIF and terminal output;
+    - `--sandbox-mode` from the command line, and its usage errors;
+    - an AST scan that no module uses a POSIX-only name at import time (with a test of the
+      scan itself);
+    - a subprocess with `resource` made unimportable that imports every module, runs the
+      static checks and an audit, and picks `subprocess-timeout`.
+  - `tests/test_sandbox.py` follows the protocol constant and the moved `wait_for_exit`.
+  - `tests/test_sarif.py` has the Windows drive and UNC URI cases.
+  - Last local runs:
+    - `tests/test_sandbox_modes.py`: 26 passed;
+    - `tests/test_sandbox.py` and `tests/test_sandbox_recovery.py`: 83 passed;
+    - the MCP, terminal, SARIF, models, CLI, audit-tests CLI, CLI errors and API files with
+      `test_sandbox_modes.py`: 491 passed.
+  - `mypy --strict` is clean for Linux, `--platform win32` and `--platform darwin`, and ruff
+    is clean.
+- Decisions: ADR 0024.
+- Known limits / follow-up:
+  - The `portable` CI job (macOS, Windows) has not run yet; it runs when the change is pushed.
+    Until then the Windows job-object code (`windows_job.py`, 0% covered on Linux) and the
+    macOS behaviour are verified only by type checks and by forcing the weaker modes on
+    Linux.
+  - No memory limit on macOS or Windows. A job-object memory limit was left out because it
+    counts committed memory, not address space.
+  - A process could start a child between `CreateProcess` and the job assignment; that gap is
+    accepted and documented.
+  - The MCP `verify_python_impl` result does not carry the sandbox section.
+  - Regression found on Slurm (job 9224523, Python 3.12) and fixed. uv's CPython 3.12 build
+    has no `os.pidfd_open`, and narrowing `except (AttributeError, OSError)` to `OSError`
+    broke every sandbox run there. `processes._wait_on_pidfd` now checks for the function.
+  - Its regression test was itself wrong on two builds (Slurm job 9226309). On uv's 3.12,
+    which lacks the function, `monkeypatch.delattr` raised. On 3.15, `subprocess` decides at
+    import whether it can use `os.pidfd_open` (`_CAN_USE_PIDFD_OPEN`), so deleting the
+    function broke `Popen.wait` itself, a state no real build is in. The test now clears both,
+    as such a build has them. The code was not changed.
+    `test_a_python_built_without_pidfd_open_still_waits_for_its_workers` deletes it and runs
+    a real worker; it failed before the fix and passes after it.
+
+### F-048 Incremental runs and the action's modes  (status: in-progress)
+- What: `--changed-only` and `--base REF` gate only the files a change touched. When nothing
+  matched, the run says `NO_TARGETS` instead of `PASSED`. The GitHub Action can audit specs,
+  test suites or both, optionally only what a pull request changed.
+- Where:
+  - `changes.py` (new): `changed_files`, `ChangedFiles`, `CHANGED_ONLY_BASE`.
+  - `errors.ChangeSetError`.
+  - `api.audit_paths(changed=)` and `api.audit_tests(changed=)`.
+  - `testaudit/suite.py`: `SuiteAuditRequest.changed`, and `_Incremental` (unchanged target
+    modules become `resolution_only`).
+  - `reporting/models.py`: `ChangeReport` (with a validator that ties `no_targets` to
+    `audited`), plus `AuditReport.changes` and `AuditTestsReport.changes`.
+  - Terminal output (the `changes:` line, the `NO_TARGETS` verdict and summary), and SARIF
+    (`run.properties.custodes.changes`).
+  - `cli.py`: the options and the `NO_TARGETS` warning.
+  - `action.yml`: the inputs `mode`, `tests`, `target`, `base-ref`, `min-mks`, `tests-args`
+    and `tests-sarif-file`, the outputs `audit-exit-code`, `tests-exit-code` and
+    `tests-sarif-file`, and a second SARIF upload.
+  - CI: the `action` job also runs `mode: both`.
+- How to use: `custodes audit src --base origin/main`; `custodes audit-tests tests --target src
+  --changed-only`; in the action, `base-ref: origin/main` with `fetch-depth: 0`.
+- Tests:
+  - `tests/test_changes.py` (new, real git repositories):
+    - unstaged, staged, untracked and ignored files;
+    - a clean tree;
+    - deleted and renamed files;
+    - the merge base ignoring what the base gained since;
+    - subdirectories and resolved paths;
+    - bad refs (missing, option-like, empty), outside a work tree, no commits, unrelated
+      histories, no git binary;
+    - `audit` filtering of directories and named files, and a missing path still being an
+      error;
+    - `NO_TARGETS` in the terminal, the summary and JSON;
+    - `--base` from the command line, and the usage errors;
+    - `audit-tests` checking only changed tests;
+    - mutating only changed targets with all their tests;
+    - `NO_TARGETS` for `audit-tests`.
+
+    Last local run: 21 passed.
+  - `tests/test_github_action.py`:
+    - the input and output sets, with the backward-compatible defaults;
+    - both uploads;
+    - `min-mks`;
+    - mode `audit-tests` and mode `both`;
+    - a bad mode and empty tests;
+    - `base-ref` on a real repository.
+
+    Last local run: 17 passed.
+- Decisions: ADR 0025.
+- Known limits / follow-up:
+  - git runs in the current directory, so run Custodes inside the repository.
+  - The MCP tools have no incremental mode (they audit source text). Update (F-050): the
+    new `audit_tests` tool takes `changed_only` and `base`.
+  - The action's new inputs have run only locally until the `action` CI job runs on a push.
+
+### F-049 icontract and deal contracts  (status: done)
+- What: code bases that already write contracts with icontract or deal are audited without
+  rewriting them. `--libraries icontract,deal` reads their lambda conditions as clauses. A
+  contract that cannot be read stops that function with the reason, never a partial audit.
+  Without the option, the report says how many functions it left out and which option reads
+  them.
+- Where:
+  - `adapters/library_contracts.py` (new): `library_clause`, `READ_DECORATORS` and
+    `ACCEPTED_DECORATORS`.
+  - `ir/module_scope.py`: `ContractLibrary`, `CONTRACT_LIBRARIES`, `LIBRARY_DECORATORS`,
+    `LibraryDecorator`, `LibraryNames`, and `ModuleScope.libraries`, `library_member`,
+    `library_decorator` and `unresolved_library`.
+  - `adapters/base.py`: `AdapterOptions` and `AdapterResult.unread_contracts`. Adapters take
+    options.
+  - `adapters/python_adapter.py`: clauses in decorator order, the opt-in rules, and the stray
+    scan.
+  - `ir/schema.py`: `Implementation.contract_libraries`. `ir/z3_encoder.py` and
+    `engines/mutation.py` treat the decorators read as transparent.
+  - `config.py`: `AuditConfig.contract_libraries`.
+  - `api.py`: options passed to every adapter, and `AuditReport.unread_contracts`.
+  - `reporting/terminal.unread_contracts_note`.
+  - `cli.py`: `--libraries` on `audit` and `diff`.
+  - deal and icontract as dev dependencies only.
+- How to use: `custodes audit src --libraries icontract` (or `deal`, or `icontract,deal`).
+- Tests: `tests/test_library_contracts.py` (new) and the fixtures in
+  `tests/fixtures/libraries/`. The tests cover:
+  - every decorator form, the import styles, decorator variables, star imports, keyword
+    arguments, `enabled=False`, `deal.implies`, the `_` short form, and the clause order
+    mixed with Custodes' clauses;
+  - 30 unreadable forms, each with its reason and line, plus a rebound builtin, a rebound
+    library name, methods and stray calls;
+  - the opt-in: counted, not read, and the partial-contract error;
+  - an audit of both fixtures that finds the vacuous, tautological and weak contracts, with
+    a symbolic MKS of 1.0 for the strong one, plus a broken body and a `diff` against a
+    Custodes contract;
+  - differential checks against the real icontract 2.7.3 and deal 4.24.6: 3 preconditions on
+    81 inputs, called both positionally and by name, and 4 postconditions on 441
+    input/result triples;
+  - the CLI: JSON `unread_contracts`, the stderr and terminal notes, and an unknown library
+    (exit 2);
+  - a subprocess check that reading imports neither library.
+
+  Last local run, together with the adapter, IR, SMT-LIB and terminal suites: 502 passed.
+  Ruff and `mypy --strict` are clean. In the full suite on Python 3.11 to 3.15 (Slurm job
+  9226309), every one of these tests passed.
+- Decisions: ADR 0026.
+- Known limits / follow-up:
+  - `OLD`/`snapshot`, `deal.raises`/`reason`, `deal.chain`/`inherit`/`dispatch` and
+    invariants are not read (the function is not audited, with the reason).
+  - Contracts on methods are not audited, the same as Custodes' own.
+  - To run the code (cross-checks, dynamic mode), the library must be installed where
+    Custodes runs; otherwise the report has `PROOF_UNCHECKED`.
+  - The MCP tools do not take `libraries` yet (milestone 5 changes their schema). Update
+    (F-050): `audit_python_spec` takes `libraries`; `diff_python_specs`, `verify_python_impl`
+    and `score_spec_rlvr` do not.
+
+### F-050 Benchmark report, test-suite tasks and the `audit_tests` tool  (status: in-progress)
+- What: a benchmark run can be kept as a Markdown report that comes out the same every time. It
+  counts how each spec and test suite falls short (its *failure modes*), shows surviving
+  mutants, and records what reproduces the run. A suite can now check test suites as well as
+  specs, and a small corpus checks every failure mode offline in CI. Coding agents get the
+  test audit as an MCP tool, and the Claude Code plugin tells them to use it and how to fix
+  what it finds. The README, the manual and the reference open with the test audit, which
+  needs no contracts.
+- Where:
+  - **Failure modes:** `bench/failure_modes.py` (new): `spec_failure_modes`,
+    `suite_failure_modes`, `MODE_DESCRIPTIONS` and `REPORTED_MODES`.
+  - **Schema:** `bench/schema.py`: `TestSuiteTask`, `SourceFile`, `TestSuiteResult` and
+    `MutantExample`; failure modes and survivors on `TrapResult`, `TaskResult` and
+    `CandidateResult`; `SuiteReport.test_suites` and `ModelBenchReport.test_suites_skipped`.
+  - **Reward:** `bench/reward.py`: `score_spec` returns a `ScoredSpec`, and
+    `compute_rlvr_reward` is unchanged.
+  - **Runner:** `bench/runner.py`: `Corpus`, `load_corpus`, `parse_corpus` and
+    `evaluate_test_task`.
+  - **Corpus:** `bench/datasets/regression.jsonl` (new).
+  - **Report:** `reporting/markdown.py` (new): `render_bench_markdown`, `collect_provenance`
+    and `generated_at`.
+  - **CLI:** `cli.py` adds `bench --report-md`. `reporting/terminal.py` lists the test-suite
+    tasks. `errors.BenchReportError` is new.
+  - **MCP:** `mcp_server.py` adds the `audit_tests` tool, `libraries` on `audit_python_spec`,
+    and the tests workflow in `INSTRUCTIONS`. `mcp_test_audit.py` (new) is the agent-facing
+    summary.
+  - **Plugin:** the skill `plugins/custodes/skills/audit-tests/SKILL.md` (new), and updates to
+    the audit-specs skill, the plugin's README and both manifests.
+  - **CI:** the `regression` job in `.github/workflows/ci.yml`.
+  - **Docs:** the README (a new opening for tests and the honest install, quickstart steps 1-2
+    on tests, the bench and MCP sections), manual 2.4 (new) and 7.5, chapter 6's rules and the
+    plugin, reference 3.3 (new), 4.3 and 7.6, `bench/datasets/README.md`, ARCHITECTURE,
+    CHANGELOG and CONTRIBUTING. The documents say plainly that Custodes is not on PyPI yet,
+    and how to install it from GitHub until it is.
+- How to use:
+  - `SOURCE_DATE_EPOCH=0 custodes bench --suite regression --evaluate-traps --report-md r.md`
+  - the MCP tool: `audit_tests(tests=["tests"], target="src/pricing.py", project_root=...)`
+- Tests:
+  - `tests/test_bench_report.py` (new):
+    - the failure modes of every gate and question;
+    - corpus parsing (valid, invalid and duplicate records), and that the corpus plants every
+      plantable mode;
+    - the renderer (counts, escaping of `|` and backticks, round-robin survivors,
+      provenance, model runs, `SOURCE_DATE_EPOCH`);
+    - the whole regression corpus through `run_suite` (slow);
+    - a byte-identical report from two CLI runs with `--jobs 1` and `--jobs 2` (slow);
+    - exit 2 for an unwritable path and for a bad `SOURCE_DATE_EPOCH`;
+    - a model run with a fake generator.
+  - `tests/test_mcp_audit_tests.py` (new), through the MCP client with real pytest runs:
+    - weak, good and static-only suites;
+    - tests that cannot run;
+    - a relative `python`;
+    - nine invalid argument sets;
+    - `changed_only` in a git repository;
+    - the summary's ordering, its limits and how it splits a message into reason and fix.
+  - `tests/test_mcp_server.py`: the five tools' input and output schemas, descriptions and
+    annotations.
+  - `tests/test_packaging.py`: every plugin skill's frontmatter, and the tools table.
+
+  Full local suite (Python 3.11, 16 workers): 3369 passed. Slurm job 9226309 (C locale,
+  full suite): 3367 passed and 2 skipped on 3.11 (coverage 91.69%), 3.13 and 3.14. On 3.12
+  and 3.15, F-047's pidfd regression test failed, a fault of the test, fixed since (see
+  F-047; Slurm job 9226703 then passed the sandbox suites on all five versions). Ruff is
+  clean, and so is `mypy --strict` for Linux, Windows and macOS (61 files).
+  A wheel built from the tree serves the five tools through `uvx --from <wheel> custodes
+  mcp`, and in a fresh environment `custodes bench --suite regression --evaluate-traps
+  --report-md` passes from it (gold 2/2, traps 6/6, test suites 5/5).
+- Decisions: ADR 0027.
+- Missing for `done`: the `regression` CI job has not run on GitHub (it runs on a push). Its
+  command has been run locally and from a built wheel.
+- Known limits / follow-up:
+  - Test-suite tasks run one after another, not in the `--jobs` pool.
+  - `--model` scores only spec tasks.
+  - A Claude Code session that uses `audit_tests` and the `audit-tests` skill has not been
+    tested.
+  - Until Custodes is on PyPI, the plugin's `uvx --from custodes==0.1.0` server cannot
+    start; the documents give the GitHub command instead.

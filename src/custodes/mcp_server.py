@@ -1,6 +1,6 @@
 """The Custodes MCP stdio server (SPECS.md §8.2, ARCHITECTURE.md §4.8).
 
-Four tools let a coding agent (Claude Code, Cursor, ...) call Custodes while it
+Five tools let a coding agent (Claude Code, Cursor, ...) call Custodes while it
 writes code:
 
 * ``audit_python_spec``: Engines 1, 4 and 2 on a Python module, with the CI
@@ -9,7 +9,10 @@ writes code:
 * ``diff_python_specs``: Engine 3 equivalence of one function's contract in two
   sources, with the distinguishing witnesses;
 * ``verify_python_impl``: Engine 4 only;
-* ``score_spec_rlvr``: the RLVR reward of a candidate contract against a gold one.
+* ``score_spec_rlvr``: the RLVR reward of a candidate contract against a gold one;
+* ``audit_tests``: the static checks and mutation testing of a project's test suite
+  (``custodes audit-tests``), summarised by :mod:`custodes.mcp_test_audit`.  Unlike the
+  other four, it takes paths in the project, because tests need their project to run.
 
 Each tool is a thin adapter over :mod:`custodes.api`.  Inputs are typed and
 described, and unknown argument names are rejected (``additionalProperties:
@@ -99,6 +102,7 @@ import traceback
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager, suppress
 from functools import partial
+from pathlib import Path
 from typing import Annotated, Any, Final, TypeVar, cast
 
 import anyio
@@ -121,7 +125,9 @@ from custodes.bench.schema import RewardBreakdown
 from custodes.cancellation import CancellationToken, cancellation_scope
 from custodes.config import DEFAULT_CONFIG, AuditConfig
 from custodes.errors import CustodesError, OperationCancelled, SpecParseError
+from custodes.ir.module_scope import ContractLibrary
 from custodes.ir.parser import RESULT_NAME
+from custodes.mcp_test_audit import AuditTestsResult, audit_tests_result
 from custodes.reporting.models import (
     AnalysisMode,
     AuditReport,
@@ -135,6 +141,7 @@ from custodes.reporting.models import (
     MutantResult,
     MutantStatus,
     MutationReport,
+    SandboxReport,
     Severity,
     SolverStatus,
     VacuityReport,
@@ -205,8 +212,10 @@ TOOL_NAMES: Final = (
     "diff_python_specs",
     "verify_python_impl",
     "score_spec_rlvr",
+    "audit_tests",
 )
-"""The four tools, in the order ``tools/list`` returns them (SPECS.md §8.2)."""
+"""The five tools, in the order ``tools/list`` returns them (SPECS.md §8.2; ``audit_tests``:
+expansion spec v0.2, M5)."""
 
 MAX_LISTED_MUTANTS: Final = 5
 """Surviving (and unclassified) mutants listed per function in an audit result."""
@@ -245,12 +254,12 @@ CONTRACT_SYNTAX: Final = (
 """The contract grammar in brief (every tool description ends with it)."""
 
 INSTRUCTIONS: Final = (
-    "Custodes checks formal contracts (@requires/@ensures) on Python functions with the Z3 "
-    "SMT solver and mutation testing. It runs locally and deterministically; no API key is "
-    "needed.\n"
+    "Custodes checks that Python tests and formal contracts (@requires/@ensures) can catch "
+    "bugs, with the Z3 SMT solver and mutation testing. It runs locally and "
+    "deterministically; no API key is needed.\n"
     "Workflow for writing a function with a contract:\n"
-    "1. Write the typed function and its contract (the syntax is in every tool's "
-    "description).\n"
+    "1. Write the typed function and its contract (the syntax is at the end of every "
+    "contract tool's description).\n"
     "2. Call audit_python_spec with the whole module (min_mks=1.0 for the strictest gate).\n"
     "3. Follow next_steps in order: load errors and CRITICAL findings first (a vacuous, "
     "unsatisfiable or tautological contract checks nothing), then the implementation's "
@@ -264,13 +273,22 @@ INSTRUCTIONS: Final = (
     "4. Repeat until passed is true and next_steps is empty; then every listed mutant is "
     "killed and each function's mutation.mks is 1.0 (null when no mutant behaves "
     "differently).\n"
+    "Workflow for tests: after writing or changing tests, call audit_tests with the test "
+    "files and, as target, the code they test. Follow next_steps in order: tests that check "
+    "nothing, assert something that is always true, swallow errors or test only their own "
+    "mocks; then each surviving mutant (a change to the code that every test still passes "
+    "with): add a test whose expected value differs between the original and the mutant on "
+    "an input where they disagree. Never add an assertion that holds for both (`is not "
+    "None`, `isinstance`, a loose bound), never delete, skip or loosen a test, and never "
+    "mock the code under test. Repeat until passed is true and next_steps is empty.\n"
     "Other tools: diff_python_specs (are two versions of a contract equivalent? witnesses "
     "where they differ), verify_python_impl (the implementation check alone; it does not "
     "detect vacuous contracts), score_spec_rlvr (a reward in [0, 1] for a candidate contract "
     "against a gold one).\n"
     "audit_python_spec, verify_python_impl and score_spec_rlvr execute the given code in a "
-    "resource-limited worker process, which is not a security boundary: only submit code "
-    "you would run in your own tests."
+    "resource-limited worker process, and audit_tests runs the project's tests with pytest "
+    "under the same limits. That is not a security boundary: only submit code you would run "
+    "in your own tests."
 )
 """The server's ``instructions``: the workflow an agent should follow."""
 
@@ -352,6 +370,66 @@ SCORE_DESCRIPTION: Final = (
     "implementation of fn_name in either source.\n" + _SOURCE_NOTE + "\n" + CONTRACT_SYNTAX
 )
 """Description of ``score_spec_rlvr``."""
+
+AUDIT_TESTS_DESCRIPTION: Final = (
+    "Audit a Python test suite (pytest or unittest): can the tests catch bugs? Says whether "
+    "it passes Custodes' CI gate.\n"
+    "Static checks on every test, without running it: NO_ASSERTIONS (the test checks "
+    "nothing), TAUTOLOGICAL_ASSERTION (an assertion Z3 proves always true), "
+    "BROAD_EXCEPTION_SWALLOW (an except that hides failures), OVER_MOCKED_TEST (the test "
+    "checks only its own mocks), TRIVIAL_HYPOTHESIS_ASSUME (an assume no input meets). With "
+    "a target, mutation testing: each target function that a test file imports and calls is "
+    "changed in small ways (mutants), the test files that use it run against each one, and a "
+    "kill score killed / (killed + survived) below min_mks is WEAK_TEST_SUITE. A run that "
+    "times out or crashes is unknown, never killed.\n"
+    "Inputs: tests (test files or directories), target (the code under test: a module or a "
+    "package directory; without it only the static checks run), min_mks (default 0.85), "
+    "project_root, python, max_mutants, changed_only or base (only what changed in git).\n"
+    "Output: passed and failure_reasons, next_steps (what to fix, most important first), "
+    "findings (each with finding_kind, severity, file, line, test, a one-sentence reason, "
+    "fix, and witness or mutant_diff), and per target function the kill score with up to "
+    "5 surviving mutants (change and diff). Iterate until passed is true and next_steps is "
+    "empty.\n"
+    "Tool errors: no test file could be read, changed_only with base, a git error.\n"
+    "The tests run with pytest in the project directory (mutation testing runs them once "
+    "per mutant, so it can take minutes; max_mutants and changed_only shorten it). The "
+    "runs are resource-limited where the platform allows, but that is not a security "
+    "boundary."
+)
+"""Description of ``audit_tests``."""
+
+_TESTS_DOC = (
+    "Test files and directories (in a directory: test_*.py and *_test.py), relative to "
+    "project_root or absolute."
+)
+_TARGET_DOC = (
+    "The code under test, relative to project_root or absolute: a module file or a package "
+    "directory. Its functions that the tests import and call are mutation-tested. Omit it to "
+    "run only the static checks."
+)
+_PROJECT_ROOT_DOC = (
+    "The project directory: the tests run there, and relative paths start there. Default: "
+    "the nearest directory above the first test path with a pyproject.toml, setup.cfg, "
+    "setup.py, pytest.ini or tox.ini, else the server's working directory."
+)
+_PYTHON_DOC = (
+    "The interpreter that runs the tests, such as `.venv/bin/python` (relative to "
+    "project_root). It needs pytest and the project's dependencies, not Custodes. Default: "
+    "the server's own interpreter, which may lack the project's dependencies."
+)
+_MAX_MUTANTS_DOC = "The most mutants per target function (fewer is faster, default 50)."
+_CHANGED_ONLY_DOC = (
+    "Audit only what changed in the git work tree since HEAD: the changed test files, and "
+    "the functions of changed target files (run with every test that uses them)."
+)
+_BASE_DOC = (
+    "Audit only what changed since this git ref, such as `origin/main` (since its merge "
+    "base with HEAD). Not with changed_only."
+)
+_LIBRARIES_DOC = (
+    "Also read the contracts of these libraries as Custodes contracts: `icontract` "
+    "(@icontract.require/ensure) and `deal` (@deal.pre/post/ensure). Default: none."
+)
 
 _SOURCE_CODE_DOC = (
     "The complete Python module: one or more typed module-level functions with Custodes "
@@ -543,6 +621,14 @@ class AuditResult(_Out):
         default_factory=list,
         description="Functions or code that could not be loaded (CRITICAL UNSUPPORTED_SPEC).",
     )
+    sandbox: SandboxReport | None = Field(
+        default=None,
+        description=(
+            "How the code that ran was isolated: the mode (linux-rlimit, posix-basic or "
+            "subprocess-timeout), its limits, how processes were ended, and what the mode "
+            "does not protect against. Null when no code ran."
+        ),
+    )
 
 
 class DiffResult(_Out):
@@ -609,7 +695,7 @@ class VerifyResult(_Out):
 
 
 def build_server(config: AuditConfig = DEFAULT_CONFIG) -> MCPServer:
-    """Build the MCP server with its four tools (not started).
+    """Build the MCP server with its five tools (not started).
 
     Args:
         config: Engine configuration for every tool (``audit_python_spec``
@@ -627,9 +713,15 @@ def build_server(config: AuditConfig = DEFAULT_CONFIG) -> MCPServer:
         min_mks: Annotated[
             float, Field(ge=0.0, le=1.0, strict=True, description=_MIN_MKS_DOC)
         ] = DEFAULT_CONFIG.min_mks,
+        libraries: Annotated[
+            list[ContractLibrary] | None, Field(description=_LIBRARIES_DOC)
+        ] = None,
     ) -> AuditResult:
         """The ``audit_python_spec`` tool (see :data:`AUDIT_DESCRIPTION`)."""
-        return await _serialised(lambda: _audit(source_code, fn_name, min_mks, config), threads)
+        return await _serialised(
+            lambda: _audit(source_code, fn_name, min_mks, config, libraries=libraries or []),
+            threads,
+        )
 
     async def diff_python_specs(
         source_a: Annotated[
@@ -671,8 +763,40 @@ def build_server(config: AuditConfig = DEFAULT_CONFIG) -> MCPServer:
             lambda: _score(candidate_source, gold_source, fn_name, config), threads
         )
 
-    # These three execute the submitted code, whose side effects Custodes cannot bound, so
-    # they claim neither idempotence nor the absence of destructive or open-world effects.
+    async def audit_tests(
+        tests: Annotated[
+            list[Annotated[str, Field(min_length=1)]],
+            Field(min_length=1, description=_TESTS_DOC),
+        ],
+        target: Annotated[str | None, Field(min_length=1, description=_TARGET_DOC)] = None,
+        min_mks: Annotated[
+            float, Field(ge=0.0, le=1.0, strict=True, description=_MIN_MKS_DOC)
+        ] = DEFAULT_CONFIG.min_mks,
+        project_root: Annotated[
+            str | None, Field(min_length=1, description=_PROJECT_ROOT_DOC)
+        ] = None,
+        python: Annotated[str | None, Field(min_length=1, description=_PYTHON_DOC)] = None,
+        max_mutants: Annotated[
+            int, Field(ge=1, strict=True, description=_MAX_MUTANTS_DOC)
+        ] = DEFAULT_CONFIG.max_mutants,
+        changed_only: Annotated[bool, Field(strict=True, description=_CHANGED_ONLY_DOC)] = False,
+        base: Annotated[str | None, Field(min_length=1, description=_BASE_DOC)] = None,
+    ) -> AuditTestsResult:
+        """The ``audit_tests`` tool (see :data:`AUDIT_TESTS_DESCRIPTION`)."""
+        request = _TestsRequest(
+            tests=tests,
+            target=target,
+            min_mks=min_mks,
+            project_root=project_root,
+            python=python,
+            max_mutants=max_mutants,
+            changed_only=changed_only,
+            base=base,
+        )
+        return await _serialised(lambda: _audit_tests(request, config), threads)
+
+    # These four execute code, whose side effects Custodes cannot bound, so they claim
+    # neither idempotence nor the absence of destructive or open-world effects.
     runs_code = ToolAnnotations(read_only_hint=False)
     tools = [
         _tool(audit_python_spec, "Audit Python contracts", AUDIT_DESCRIPTION, runs_code),
@@ -684,6 +808,7 @@ def build_server(config: AuditConfig = DEFAULT_CONFIG) -> MCPServer:
         ),
         _tool(verify_python_impl, "Verify Python implementations", VERIFY_DESCRIPTION, runs_code),
         _tool(score_spec_rlvr, "Score a contract (RLVR reward)", SCORE_DESCRIPTION, runs_code),
+        _tool(audit_tests, "Audit a test suite", AUDIT_TESTS_DESCRIPTION, runs_code),
     ]
     options: dict[str, Any] = {"version": __version__} if _SDK_ACCEPTS_VERSION else {}
     return MCPServer(
@@ -1067,14 +1192,118 @@ def _error_reply(request_id: int | str | None, code: int, message: str) -> JSONR
 
 
 def _audit(
-    source_code: str, fn_name: str | None, min_mks: float, config: AuditConfig
+    source_code: str,
+    fn_name: str | None,
+    min_mks: float,
+    config: AuditConfig,
+    *,
+    libraries: list[ContractLibrary],
 ) -> AuditResult:
     """``audit_python_spec``: :func:`custodes.api.audit_source` and its summary."""
-    run_config = AuditConfig.model_validate({**config.model_dump(), "min_mks": min_mks})
+    run_config = AuditConfig.model_validate(
+        {**config.model_dump(), "min_mks": min_mks, "contract_libraries": tuple(libraries)}
+    )
     report = _name_the_source(api.audit_source(source_code, fn_name=fn_name, config=run_config))
     if not report.functions:
         raise ToolError(_nothing_audited(report, source_code, fn_name))
     return _json_safe_model(_audit_result(report))
+
+
+class _TestsRequest(BaseModel):
+    """The arguments of one ``audit_tests`` call, as validated by the tool's schema."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tests: list[str]
+    target: str | None
+    min_mks: float
+    project_root: str | None
+    python: str | None
+    max_mutants: int
+    changed_only: bool
+    base: str | None
+
+
+def _audit_tests(request: _TestsRequest, config: AuditConfig) -> AuditTestsResult:
+    """``audit_tests``: :func:`custodes.api.audit_tests` on paths in the project, summarised.
+
+    Relative paths start at ``project_root`` when it is given, else at the server's working
+    directory; ``python`` is taken as a path (relative to ``project_root``) only when it
+    contains a ``/``, else it is looked up on ``PATH``.
+
+    Raises:
+        ToolError: for ``changed_only`` with ``base``, and when no test file could be read.
+    """
+    if request.changed_only and request.base is not None:
+        raise ToolError(
+            "changed_only and base cannot be used together: base already limits the audit "
+            "to what changed since that ref"
+        )
+    root = Path(request.project_root).absolute() if request.project_root is not None else None
+
+    def place(path: str) -> Path:
+        return root / path if root is not None else Path(path)
+
+    changed = None
+    if request.changed_only or request.base is not None:
+        from custodes.changes import changed_files
+
+        changed = changed_files(request.base, cwd=root)
+    python = request.python
+    if python is not None and "/" in python.replace(os.sep, "/"):
+        python = str(place(python))
+    report = api.audit_tests(
+        [place(path) for path in request.tests],
+        target=place(request.target) if request.target is not None else None,
+        config=AuditConfig.model_validate({**config.model_dump(), "min_mks": request.min_mks}),
+        max_mutants=request.max_mutants,
+        python=python,
+        project_root=root,
+        changed=changed,
+    )
+    summary = audit_tests_result(
+        report, python_given=request.python is not None, target_given=request.target is not None
+    )
+    data = _json_safe(summary.model_dump(mode="json"))
+    result = AuditTestsResult.model_validate(data if root is None else _below(root, data))
+    if not report.files and report.errors:
+        raise ToolError("nothing was audited: " + "; ".join(result.failure_reasons))
+    return result
+
+
+def _below(root: Path, value: JsonValue) -> JsonValue:
+    """``value`` with every path below ``root`` written relative to it.
+
+    The tool passes absolute paths to the audit (the server's working directory need not
+    be the project), and the report spells paths as it was given them.  The agent named
+    them relative to ``project_root``, so they come back that way: in fields, in messages
+    and in diff headers alike.
+    """
+    prefixes = sorted(
+        {
+            f"{form}{separator}"
+            for form in (str(root), root.as_posix(), str(root.resolve()), root.resolve().as_posix())
+            for separator in {os.sep, "/"}
+        },
+        key=len,
+        reverse=True,
+    )
+
+    def strip(text: str) -> str:
+        for prefix in prefixes:
+            text = text.replace(prefix, "")
+        return text
+
+    def walk(item: JsonValue) -> JsonValue:
+        if isinstance(item, str):
+            return strip(item)
+        if isinstance(item, list):
+            return [walk(element) for element in item]
+        if isinstance(item, dict):
+            return {key: walk(element) for key, element in item.items()}
+        return item
+
+    return walk(value)
 
 
 def _name_the_source(report: AuditReport) -> AuditReport:
@@ -1204,6 +1433,7 @@ def _audit_result(report: AuditReport) -> AuditResult:
         version=report.version,
         functions=[_function_summary(fn, report) for fn in report.functions],
         load_errors=report.errors,
+        sandbox=report.sandbox,
     )
 
 

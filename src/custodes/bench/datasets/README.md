@@ -1,9 +1,17 @@
 # Benchmark suites
 
-Each suite is a JSON Lines file in this directory: one `BenchTask` record per line
-(`custodes.bench.schema.BenchTask`). `custodes.bench.runner.load_suite(name)` reads
-`<name>.jsonl`, or else `<name>_25.jsonl`, through `importlib.resources`. The starter suite
-(SPECS.md §7.1) is `starter_25.jsonl`, loaded as `load_suite("starter")`.
+Each suite is a JSON Lines file in this directory, with one task per line. A line is a
+spec task (`custodes.bench.schema.BenchTask`) or a test-suite task
+(`custodes.bench.schema.TestSuiteTask`, `"kind": "tests"`).
+`custodes.bench.runner.load_corpus(name)` reads both kinds, and `load_suite(name)` reads the
+spec tasks. Both read `<name>.jsonl`, or else `<name>_25.jsonl`, through `importlib.resources`.
+
+- `starter_25.jsonl` is the starter suite (SPECS.md §7.1), loaded as `load_suite("starter")`.
+- `regression.jsonl` is the offline regression corpus behind `custodes bench --suite
+  regression --evaluate-traps --report-md ...` (expansion spec v0.2, M5). It has 2 spec tasks
+  with every kind of trap, and 5 test-suite tasks: a good suite, and one each with no
+  assertion, a tautological assertion, a mock in place of the tested code, and a single loose
+  comparison. Each planted failure mode must be reported, and the good suite must pass.
 
 Every line is validated when the suite is loaded. Blank lines are skipped. A line that is not
 JSON, fails validation, or repeats an earlier `task_id` raises `SpecParseError` with the
@@ -69,3 +77,33 @@ one more mutation survivor, about 0.575 (see the `custodes.bench.reward` module 
 postconditions are merely implied by the gold's earns 0.15 instead of 0.30, and Z3's witness of
 the weakness counts as one more mutation survivor. So it scores below 0.85 even when every mutant
 is killed. Check every new task with `custodes.bench.runner.evaluate_task` before adding it.
+
+## Test-suite tasks
+
+A test-suite task is a small module, its tests, and the failure modes planted in the tests:
+
+```json
+{
+  "kind": "tests",
+  "task_id": "regression-tests-weak",
+  "domain": "fintech",
+  "description": "One loose comparison: most wrong discounts still pass it.",
+  "target": [{"path": "pricing.py", "source": "def apply_discount(price: int, percent: int) -> int: ..."}],
+  "tests": [{"path": "test_pricing.py", "source": "from pricing import apply_discount\n..."}],
+  "planted": ["WEAK_TEST_SUITE"]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `kind` | `"tests"`. A spec task may say `"kind": "spec"` or leave it out. |
+| `task_id` | Non-empty and unique within the suite, across both kinds. |
+| `target` | The code under test. It is one module, or modules in one package directory (`shop/pricing.py`, `shop/tax.py`). Paths are relative and use `/`, and their parts are Python names. The files are written into the project directory, which is the tests' working directory, so `import pricing` finds `pricing.py`. |
+| `tests` | The test files, named `test_*.py` or `*_test.py`. They are written under `tests/`. |
+| `planted` | The failure modes planted in the tests: `NO_ASSERTIONS`, `TAUTOLOGICAL_ASSERTION`, `BROAD_EXCEPTION_SWALLOW`, `OVER_MOCKED_TEST`, `TRIVIAL_HYPOTHESIS_ASSUME` or `WEAK_TEST_SUITE`. Leave it empty for a good suite. |
+
+`custodes bench` audits each test-suite task with `audit-tests`, with its target mutated, in
+a fresh scratch directory, and needs pytest. The task is caught when every planted mode is
+reported, or, for a good suite, when the audit passes. A test that checks nothing also lets
+mutants survive, so plant `WEAK_TEST_SUITE` with `NO_ASSERTIONS` when both hold. With
+`--model`, test-suite tasks are skipped, and the report says so.

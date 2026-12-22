@@ -89,6 +89,29 @@ class ExecutionError(CustodesError):
     """The sandboxed execution worker failed as a whole (not a single call)."""
 
 
+class SandboxModeError(CustodesError, ValueError):
+    """A sandbox mode was requested that this platform cannot give (ADR 0024).
+
+    A ``ValueError`` too, so that a configuration validator can report it as invalid input.
+    """
+
+
+class ChangeSetError(CustodesError):
+    """The changed files of ``--changed-only`` or ``--base`` could not be determined (ADR 0025).
+
+    Not inside a git work tree, an unknown ref, a repository without commits, no common
+    ancestor, or git itself missing or failing; the message says which, and what to do.
+    """
+
+
+class BenchReportError(CustodesError):
+    """The benchmark report (``custodes bench --report-md``) cannot be made or written.
+
+    A ``SOURCE_DATE_EPOCH`` that is not a whole number of seconds, or a report path that
+    cannot be written; the message says which.
+    """
+
+
 class OutputClosedError(CustodesError):
     """The CLI could not write its output: the reader of its stdout closed the pipe.
 

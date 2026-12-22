@@ -978,11 +978,11 @@ def test_bench_usage_and_load_errors_exit_2(options: list[str], message: str) ->
 
 
 def test_an_unknown_suite_lists_the_names_bench_accepts() -> None:
-    """The shipped suite is `starter` (file `starter_25.jsonl`); the error must not suggest
-    the file stem as the name (implementer report)."""
+    """The shipped suites are `regression` and `starter` (file `starter_25.jsonl`); the error
+    must not suggest the file stem as the name (implementer report)."""
     result = invoke("bench", "--suite", "no-such-suite")
     assert result.exit_code == 2, result.output
-    assert "(available: starter)" in result.stderr
+    assert "(available: regression, starter)" in result.stderr
 
 
 def test_bench_with_an_empty_suite_file_exits_2(tmp_path: Path) -> None:

@@ -368,24 +368,26 @@ def control_options(
 
 
 def apply_limits(memory_mb: int | None, cpu_s: int | None) -> None:
-    """Limit address space and CPU time, and disable core dumps (POSIX only, best effort)."""
-    try:
+    """Limit address space and CPU time, and disable core dumps (POSIX only, best effort).
+
+    ``None`` leaves that limit as it is (the sandbox mode has none, ADR 0024).
+    """
+    if sys.platform != "win32":
         import resource
-    except ImportError:  # pragma: no cover - non-POSIX platform
-        return
-    limits = [(resource.RLIMIT_CORE, 0, 0)]
-    if cpu_s:
-        limits.append((resource.RLIMIT_CPU, cpu_s, cpu_s + _CPU_HARD_EXTRA_S))
-    if memory_mb:
-        limits.append((resource.RLIMIT_AS, memory_mb * _MIB, memory_mb * _MIB))
-    for kind, soft, hard in limits:
-        try:
-            _, current_hard = resource.getrlimit(kind)
-            if current_hard != resource.RLIM_INFINITY:
-                hard = min(hard, current_hard)
-            resource.setrlimit(kind, (min(soft, hard), hard))
-        except (ValueError, OSError, OverflowError):
-            continue
+
+        limits = [(resource.RLIMIT_CORE, 0, 0)]
+        if cpu_s:
+            limits.append((resource.RLIMIT_CPU, cpu_s, cpu_s + _CPU_HARD_EXTRA_S))
+        if memory_mb:
+            limits.append((resource.RLIMIT_AS, memory_mb * _MIB, memory_mb * _MIB))
+        for kind, soft, hard in limits:
+            try:
+                _, current_hard = resource.getrlimit(kind)
+                if current_hard != resource.RLIM_INFINITY:
+                    hard = min(hard, current_hard)
+                resource.setrlimit(kind, (min(soft, hard), hard))
+            except (ValueError, OSError, OverflowError):
+                continue
 
 
 def pytest_arguments(test_files: Sequence[str], *, basetemp: str | None) -> list[str]:
@@ -401,8 +403,8 @@ def pytest_arguments(test_files: Sequence[str], *, basetemp: str | None) -> list
 
 def watch_parent(fd: int) -> None:
     """Kill this run's whole process group when the parent ends (``fd`` reaches end of file:
-    the parent held the only write end of the pipe)."""
-    killpg = getattr(os, "killpg", None)
+    the parent held the only write end of the pipe).  POSIX only: on Windows the run's job
+    object ends it with the parent."""
 
     def watch() -> None:
         try:
@@ -413,8 +415,8 @@ def watch_parent(fd: int) -> None:
                 return
         except OSError:  # a test closed the descriptor: stop watching
             return
-        if killpg is not None:
-            killpg(os.getpgrp(), signal.SIGKILL)
+        if sys.platform != "win32":
+            os.killpg(os.getpgrp(), signal.SIGKILL)
         os._exit(1)  # pragma: no cover - not reached where killpg exists
 
     threading.Thread(target=watch, name="custodes-parent-watch", daemon=True).start()

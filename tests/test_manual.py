@@ -28,6 +28,7 @@ USER_DOCUMENTS = (
     "plugins/custodes/README.md",
     "plugins/custodes/skills/audit-specs/SKILL.md",
     "plugins/custodes/skills/audit-specs/findings.md",
+    "plugins/custodes/skills/audit-tests/SKILL.md",
 )
 
 

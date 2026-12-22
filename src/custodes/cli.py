@@ -76,21 +76,31 @@ import importlib
 import math
 import os
 import signal
+import sys
 import threading
 import traceback
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
-from typing import Annotated, Final, NoReturn
+from typing import TYPE_CHECKING, Annotated, Final, NoReturn, cast
 
 import typer
 from pydantic import BaseModel, JsonValue
 
 from custodes import __version__
-from custodes.bench.schema import BenchTask, SuiteReport
+from custodes.bench.schema import ModelBenchReport, SuiteReport
+from custodes.changes import ChangedFiles
 from custodes.config import DEFAULT_CONFIG, MAX_SEED, MAX_TIMEOUT_MS, AuditConfig
-from custodes.errors import AdapterError, CustodesError, OutputClosedError
+from custodes.errors import (
+    AdapterError,
+    BenchReportError,
+    CustodesError,
+    OutputClosedError,
+    SandboxModeError,
+)
+from custodes.ir.module_scope import CONTRACT_LIBRARIES, ContractLibrary
 from custodes.llm.generator import DEFAULT_MODEL, generator_for
 from custodes.reporting.models import (
     AuditReport,
@@ -120,7 +130,12 @@ from custodes.reporting.terminal import (
     render_test_audit,
     render_test_audit_summary,
     stdout_console,
+    unread_contracts_note,
 )
+from custodes.runtime.capabilities import SandboxMode, sandbox_capabilities
+
+if TYPE_CHECKING:
+    from custodes.bench.runner import Corpus
 
 __all__ = [
     "DEFAULT_CANDIDATE_SAMPLES",
@@ -211,6 +226,129 @@ TimeoutOption = Annotated[
     ),
 ]
 """``--timeout-ms``, shared by every command (Z3 takes it as an unsigned 32-bit integer)."""
+
+
+class SandboxModeChoice(StrEnum):
+    """Values of ``--sandbox-mode`` (ADR 0024): ``auto`` is the strongest this platform has."""
+
+    AUTO = "auto"
+    LINUX_RLIMIT = "linux-rlimit"
+    POSIX_BASIC = "posix-basic"
+    SUBPROCESS_TIMEOUT = "subprocess-timeout"
+
+
+def _sandbox_mode(choice: SandboxModeChoice) -> SandboxModeChoice:
+    """Reject a sandbox mode stronger than this platform's as a usage error."""
+    if choice is not SandboxModeChoice.AUTO:
+        from custodes.runtime.capabilities import sandbox_capabilities
+
+        try:
+            sandbox_capabilities(cast(SandboxMode, choice.value))
+        except SandboxModeError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+    return choice
+
+
+def _requested_mode(choice: SandboxModeChoice) -> SandboxMode | None:
+    """The configuration's ``sandbox_mode`` for ``choice`` (``None`` for ``auto``)."""
+    return None if choice is SandboxModeChoice.AUTO else cast(SandboxMode, choice.value)
+
+
+SandboxModeOption = Annotated[
+    SandboxModeChoice,
+    typer.Option(
+        "--sandbox-mode",
+        case_sensitive=False,
+        callback=_sandbox_mode,
+        help=(
+            "Isolation of the code that runs: auto (the strongest this platform has: "
+            "linux-rlimit on Linux, posix-basic on macOS, subprocess-timeout on Windows) or a "
+            "weaker mode. Reports that ran code name the mode and what it does not protect "
+            "against."
+        ),
+    ),
+]
+"""``--sandbox-mode``, shared by ``audit`` and ``audit-tests``."""
+
+ChangedOnlyOption = Annotated[
+    bool,
+    typer.Option(
+        "--changed-only",
+        help=(
+            "Audit only the files that changed in the git work tree since HEAD: staged, "
+            "unstaged and untracked (not ignored). Run inside the repository."
+        ),
+    ),
+]
+"""``--changed-only``, shared by ``audit`` and ``audit-tests`` (ADR 0025)."""
+
+BaseOption = Annotated[
+    str | None,
+    typer.Option(
+        "--base",
+        metavar="REF",
+        show_default=False,
+        help=(
+            "Audit only the files changed since the merge base of REF and HEAD, committed or "
+            "not (for a pull request: the target branch, e.g. origin/main)."
+        ),
+    ),
+]
+"""``--base``, shared by ``audit`` and ``audit-tests`` (ADR 0025)."""
+
+
+def _libraries(value: str | None) -> str | None:
+    """Check ``--libraries``: comma-separated names of contract libraries Custodes reads."""
+    if value is not None:
+        for name in value.split(","):
+            if name.strip() not in CONTRACT_LIBRARIES:
+                known = ", ".join(CONTRACT_LIBRARIES)
+                raise typer.BadParameter(
+                    f"unknown contract library `{name.strip()}`; Custodes reads: {known}"
+                )
+    return value
+
+
+def _contract_libraries(value: str | None) -> tuple[ContractLibrary, ...]:
+    """The libraries ``--libraries`` names (already checked by :func:`_libraries`)."""
+    if value is None:
+        return ()
+    names = {name.strip() for name in value.split(",")}
+    return tuple(library for library in CONTRACT_LIBRARIES if library in names)
+
+
+LibrariesOption = Annotated[
+    str | None,
+    typer.Option(
+        "--libraries",
+        metavar="LIST",
+        callback=_libraries,
+        show_default=False,
+        help=(
+            "Also read the contracts of these Python contract libraries, comma-separated: "
+            "deal, icontract. Their lambdas are read, never run."
+        ),
+    ),
+]
+"""``--libraries``, shared by ``audit`` and ``diff`` (ADR 0026)."""
+
+
+def _changed_files(changed_only: bool, base: str | None) -> ChangedFiles | None:
+    """The change set of ``--changed-only`` / ``--base`` (``None`` without either).
+
+    Raises:
+        typer.BadParameter: if both are given.
+        ChangeSetError: if git cannot tell (the caller reports it as an ``error:`` line).
+    """
+    if changed_only and base is not None:
+        raise typer.BadParameter(
+            "--changed-only and --base cannot be used together", param_hint="'--base'"
+        )
+    if not changed_only and base is None:
+        return None
+    from custodes.changes import changed_files
+
+    return changed_files(base)
 
 
 # ---------------------------------------------------------------------------
@@ -402,6 +540,10 @@ def audit_command(
             "--seed", min=0, max=MAX_SEED, help="Random seed for Z3 and the input samplers."
         ),
     ] = DEFAULT_CONFIG.random_seed,
+    sandbox_mode: SandboxModeOption = SandboxModeChoice.AUTO,
+    changed_only: ChangedOnlyOption = False,
+    base: BaseOption = None,
+    libraries: LibrariesOption = None,
 ) -> None:
     """Audit the specs (and implementations) in files and directories.
 
@@ -418,11 +560,14 @@ def audit_command(
         max_mutants=max_mutants,
         dynamic_samples=samples,
         random_seed=seed,
+        sandbox_mode=_requested_mode(sandbox_mode),
+        contract_libraries=_contract_libraries(libraries),
     )
     with _user_errors():
+        changed = _changed_files(changed_only, base)
         from custodes.api import audit_paths
 
-        report = audit_paths(paths, config=config, fn_name=fn_name)
+        report = audit_paths(paths, config=config, fn_name=fn_name, changed=changed)
     if output is None:
         if chosen is AuditFormat.TERMINAL:
             render_audit(report, _stdout())
@@ -447,11 +592,17 @@ def audit_command(
             f"nothing was audited: {_plural(len(report.errors), 'load error')} "
             "(listed in the report)"
         )
+    elif report.changes is not None and report.changes.no_targets and not report.errors:
+        _warning_line(
+            f"NO_TARGETS: no changed file to audit ({report.changes.summary}); nothing was checked"
+        )
     elif not report.functions and not report.errors:
         _warning_line(
             f"no spec'd function found in {_plural(len(report.files), 'file')}; nothing was "
             "checked (are these the right paths?)"
         )
+    if report.unread_contracts:
+        _warning_line(unread_contracts_note(report.unread_contracts))
     raise typer.Exit(code)
 
 
@@ -601,7 +752,12 @@ def audit_tests_command(
         ),
     ] = 300.0,
     memory_mb: Annotated[
-        int, typer.Option("--memory-mb", min=64, help="Address-space limit of a test run (MiB).")
+        int,
+        typer.Option(
+            "--memory-mb",
+            min=64,
+            help="Address-space limit of a test run (MiB; in linux-rlimit mode only).",
+        ),
     ] = 4096,
     timeout_ms: TimeoutOption = DEFAULT_CONFIG.timeout_ms,
     seed: Annotated[
@@ -613,6 +769,9 @@ def audit_tests_command(
             help="Seed for Z3 and for Hypothesis (--hypothesis-seed).",
         ),
     ] = DEFAULT_CONFIG.random_seed,
+    sandbox_mode: SandboxModeOption = SandboxModeChoice.AUTO,
+    changed_only: ChangedOnlyOption = False,
+    base: BaseOption = None,
 ) -> None:
     """Audit a pytest/unittest test suite: do the tests check anything?
 
@@ -623,9 +782,14 @@ def audit_tests_command(
     """
     chosen = _audit_tests_format(output_format, output)
     config = AuditConfig(
-        timeout_ms=timeout_ms, min_mks=min_mks, max_mutants=max_mutants, random_seed=seed
+        timeout_ms=timeout_ms,
+        min_mks=min_mks,
+        max_mutants=max_mutants,
+        random_seed=seed,
+        sandbox_mode=_requested_mode(sandbox_mode),
     )
     with _user_errors():
+        changed = _changed_files(changed_only, base)
         from custodes.api import audit_tests
 
         report = audit_tests(
@@ -638,6 +802,7 @@ def audit_tests_command(
             jobs=jobs,
             test_timeout_s=test_timeout,
             memory_mb=memory_mb,
+            changed=changed,
         )
     code = audit_tests_exit_code(report)
     if output is None:
@@ -665,7 +830,11 @@ def audit_tests_command(
             f"nothing was audited: {_plural(len(report.errors), 'load error')} "
             "(listed in the report)"
         )
-    elif not report.tests and not report.errors:
+    elif report.changes is not None and report.changes.no_targets and not report.errors:
+        _warning_line(
+            f"NO_TARGETS: no changed file to audit ({report.changes.summary}); nothing was checked"
+        )
+    elif not report.tests and not report.errors and report.changes is None:
         _warning_line(
             f"no test found in {_plural(len(report.files), 'file')}; nothing was checked (are "
             "these the right paths?)"
@@ -748,6 +917,7 @@ def diff_command(
         typer.Option("--format", "-f", case_sensitive=False, help="Output format."),
     ] = ReportFormat.TERMINAL,
     timeout_ms: TimeoutOption = DEFAULT_CONFIG.timeout_ms,
+    libraries: LibrariesOption = None,
 ) -> None:
     """Check whether two specs are equivalent (Engine 3) and show distinguishing witnesses.
 
@@ -755,7 +925,7 @@ def diff_command(
     the specs are proved equivalent, 1 when they are inequivalent or the solver
     could not decide, 2 on errors.
     """
-    config = AuditConfig(timeout_ms=timeout_ms)
+    config = AuditConfig(timeout_ms=timeout_ms, contract_libraries=_contract_libraries(libraries))
     with _user_errors():
         from custodes.api import diff_paths
 
@@ -843,9 +1013,9 @@ def default_jobs() -> int:
 
     With more than one job every task runs in a fresh interpreter (ADR 0010).
     """
-    try:
+    if sys.platform.startswith("linux"):
         cpus = len(os.sched_getaffinity(0))
-    except AttributeError:  # pragma: no cover - platforms without sched_getaffinity
+    else:  # pragma: no cover - sched_getaffinity is Linux only
         cpus = os.cpu_count() or 1
     return max(1, min(_MAX_DEFAULT_JOBS, cpus))
 
@@ -904,13 +1074,27 @@ def bench_command(
         ),
     ] = None,
     timeout_ms: TimeoutOption = DEFAULT_CONFIG.timeout_ms,
+    report_md: Annotated[
+        Path | None,
+        typer.Option(
+            "--report-md",
+            metavar="PATH",
+            dir_okay=False,
+            show_default=False,
+            help=(
+                "Also write a Markdown report to PATH: failure modes, results by task, "
+                "surviving mutants, and the versions, seed and limits that reproduce the run "
+                "(deterministic; set SOURCE_DATE_EPOCH to fix its time too)."
+            ),
+        ),
+    ] = None,
 ) -> None:
-    """Run the RLVR benchmark: score the gold specs, the traps, or LLM candidates.
+    """Run the benchmark: score the gold specs, the traps, the test suites, or LLM candidates.
 
-    Without --model: exit code 0 when every gold spec scores 1.0 and (with
-    --evaluate-traps) every trap is caught, 1 otherwise.  With --model: exit
-    code 0 once the candidates are scored (the mean rewards are the result).
-    Exit code 2 on errors.
+    Without --model: exit code 0 when every gold spec scores 1.0, (with
+    --evaluate-traps) every trap is caught, and every test-suite task is judged
+    as planted; 1 otherwise.  With --model: exit code 0 once the candidates are
+    scored (the mean rewards are the result).  Exit code 2 on errors.
     """
     if model is None and samples is not None:
         raise typer.BadParameter("--samples needs --model", param_hint="'--samples'")
@@ -920,12 +1104,31 @@ def bench_command(
         )
     config = AuditConfig(timeout_ms=timeout_ms)
     workers = jobs if jobs is not None else default_jobs()
+    command = ["bench", "--suite", suite]
+    if evaluate_traps:
+        command.append("--evaluate-traps")
+    if model is not None:
+        command += ["--model", model, "--samples", str(samples or DEFAULT_CANDIDATE_SAMPLES)]
+    if timeout_ms != DEFAULT_CONFIG.timeout_ms:
+        command += ["--timeout-ms", str(timeout_ms)]
+    if report_md is not None:
+        command += ["--report-md", str(report_md)]
+    report_target = _BenchReportTarget(report_md, command)
+    with _user_errors():
+        report_target.check()
     if model is not None:
         _bench_model(
-            suite, model, samples or DEFAULT_CANDIDATE_SAMPLES, output_format, config, workers
+            suite,
+            model,
+            samples or DEFAULT_CANDIDATE_SAMPLES,
+            output_format,
+            config,
+            workers,
+            report_target,
         )
     with _user_errors():
         report = _run_suite(suite, evaluate_traps=evaluate_traps, config=config, jobs=workers)
+        report_target.save(report, config)
     if output_format is ReportFormat.JSON:
         _emit_json(_with_verdict(report, report.passed, report.failure_reasons))
     else:
@@ -933,19 +1136,73 @@ def bench_command(
     raise typer.Exit(EXIT_PASSED if report.passed else EXIT_FINDINGS)
 
 
+@dataclass(frozen=True)
+class _BenchReportTarget:
+    """Where ``bench --report-md`` writes, and the command that reproduces the run."""
+
+    path: Path | None
+    command: list[str]
+
+    def check(self) -> None:
+        """Fail before the run, not after it: the directory must exist, and
+        ``SOURCE_DATE_EPOCH`` must be usable.
+
+        Raises:
+            BenchReportError: if not.
+        """
+        if self.path is None:
+            return
+        from custodes.reporting.markdown import generated_at
+
+        generated_at()
+        directory = self.path.parent
+        if not directory.is_dir():
+            raise BenchReportError(
+                f"cannot write the benchmark report to `{self.path}`: `{directory}` is not a "
+                "directory"
+            )
+
+    def save(self, report: SuiteReport | ModelBenchReport, config: AuditConfig) -> None:
+        """Render and write the Markdown report (nothing without ``--report-md``).
+
+        Raises:
+            BenchReportError: if the file cannot be written, or ``SOURCE_DATE_EPOCH`` is bad.
+        """
+        if self.path is None:
+            return
+        from custodes.reporting.markdown import collect_provenance, render_bench_markdown
+
+        model = report.model if isinstance(report, ModelBenchReport) else None
+        samples = report.samples if isinstance(report, ModelBenchReport) else None
+        provenance = collect_provenance(
+            config,
+            command=self.command,
+            sandbox=sandbox_capabilities(config.sandbox_mode).mode,
+            model=model,
+            samples=samples,
+        )
+        text = render_bench_markdown(report, provenance)
+        try:
+            self.path.write_text(text, encoding="utf-8", newline="\n")
+        except OSError as exc:
+            raise BenchReportError(
+                f"cannot write the benchmark report to `{self.path}`: {exc.strerror or exc}"
+            ) from None
+
+
 def _is_suite_file(suite: str) -> bool:
     """Whether ``--suite`` names a file (a path or ``*.jsonl``) rather than a shipped suite."""
     return suite.endswith(".jsonl") or "/" in suite or os.sep in suite
 
 
-def _load_tasks(suite: str) -> tuple[str, list[BenchTask]]:
+def _load_tasks(suite: str) -> tuple[str, Corpus]:
     """The suite's name and validated tasks (a shipped suite, or a ``.jsonl`` file).
 
     Raises:
         AdapterError: if the suite does not exist, cannot be read or has no task.
         SpecParseError: for an invalid record.
     """
-    from custodes.bench.runner import load_suite, parse_suite
+    from custodes.bench.runner import load_corpus, parse_corpus
 
     if _is_suite_file(suite):
         path = Path(suite)
@@ -953,22 +1210,27 @@ def _load_tasks(suite: str) -> tuple[str, list[BenchTask]]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise AdapterError(f"cannot read benchmark suite `{path}`: {exc}") from exc
-        name, tasks = path.stem, parse_suite(text, origin=str(path))
+        name, corpus = path.stem, parse_corpus(text, origin=str(path))
     else:
-        name, tasks = suite, load_suite(suite)
-    if not tasks:
+        name, corpus = suite, load_corpus(suite)
+    if not corpus.tasks and not corpus.test_tasks:
         raise AdapterError(f"benchmark suite `{suite}` has no tasks")
-    return name, tasks
+    return name, corpus
 
 
 def _run_suite(suite: str, *, evaluate_traps: bool, config: AuditConfig, jobs: int) -> SuiteReport:
-    """Score a shipped suite (:func:`~custodes.bench.runner.run_suite`) or a suite file."""
-    from custodes.bench.runner import run_suite, run_tasks
+    """Score a shipped suite or a suite file: its spec tasks and its test-suite tasks."""
+    from custodes.bench.runner import run_tasks
 
-    if not _is_suite_file(suite):
-        return run_suite(suite, evaluate_traps=evaluate_traps, config=config, jobs=jobs)
-    name, tasks = _load_tasks(suite)
-    return run_tasks(tasks, evaluate_traps=evaluate_traps, config=config, jobs=jobs, suite=name)
+    name, corpus = _load_tasks(suite)
+    return run_tasks(
+        corpus.tasks,
+        evaluate_traps=evaluate_traps,
+        config=config,
+        jobs=jobs,
+        suite=name,
+        test_tasks=corpus.test_tasks,
+    )
 
 
 def _bench_model(
@@ -978,6 +1240,7 @@ def _bench_model(
     output_format: ReportFormat,
     config: AuditConfig,
     jobs: int,
+    report_target: _BenchReportTarget,
 ) -> NoReturn:
     """``bench --model``: generate candidates per task, score them, render, exit.
 
@@ -987,9 +1250,20 @@ def _bench_model(
     with _user_errors():
         from custodes.bench.runner import score_model
 
-        name, tasks = _load_tasks(suite)
+        name, corpus = _load_tasks(suite)
+        if not corpus.tasks:
+            raise AdapterError(f"benchmark suite `{suite}` has no spec tasks for a model to write")
         generator = generator_for(model)
-        report = score_model(generator, name, tasks, samples=samples, config=config, jobs=jobs)
+        report = score_model(
+            generator,
+            name,
+            corpus.tasks,
+            samples=samples,
+            config=config,
+            jobs=jobs,
+            test_suites_skipped=len(corpus.test_tasks),
+        )
+        report_target.save(report, config)
     if output_format is ReportFormat.JSON:
         _emit_json(_model_data(report))
     else:

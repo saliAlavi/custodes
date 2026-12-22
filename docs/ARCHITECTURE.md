@@ -13,10 +13,12 @@ must agree on.  Decisions that deviate from or refine `SPECS.md` are recorded in
 ## 1. Layers
 
 ```
-interfaces      cli.py · mcp_server.py · reporting/terminal.py · reporting/sarif.py
+interfaces      cli.py · mcp_server.py · mcp_test_audit.py · reporting/terminal.py
+                reporting/sarif.py · reporting/markdown.py
    │                     (parse arguments, render output; no analysis logic)
    ▼
 application     api.py (audit/diff/verify/score use cases) · bench/runner.py · bench/reward.py
+   │            bench/failure_modes.py
    │            testaudit/suite.py · testaudit/mutation.py (the audit-tests use case)
    │                     (compose engines, build reports)
    ▼
@@ -29,6 +31,7 @@ domain          ir/ (schema, parser, evaluator, z3_encoder) · engines/ · solve
 infrastructure  adapters/python_adapter.py · adapters/smtlib_adapter.py
                 runtime/sandbox.py + runtime/worker.py · llm/generator.py
                 runtime/pytest_runner.py + runtime/pytest_bootstrap.py · runtime/processes.py
+                runtime/capabilities.py · runtime/windows_job.py (Windows only)
 ```
 
 Rules: dependencies point downward/inward only; `custodes/__init__.py` and
@@ -51,7 +54,7 @@ or runs the user's code itself.
 | `ir/schema.py` | Typed IR: `TypeInfo`, `Expr` nodes, `Clause`, `SpecIR`, `Implementation` (with `function_ast()`), `FunctionUnit`. |
 | `ir/parser.py` | Safe Python-`ast` → typed IR (grammar + typing rules below); `has_lone_surrogate`. |
 | `ir/evaluator.py` | Concrete evaluation of IR with Python semantics (runtime checks, dynamic modes). |
-| `ir/module_scope.py` | Static module-level facts: what names a module binds or declares `global`, which decorators (imports, aliases, decorator variables) are Custodes' or unresolved, and the dynamic code that may rebind names at run time. |
+| `ir/module_scope.py` | Static module-level facts: what names a module binds or declares `global`, which decorators (imports, aliases, decorator variables) are Custodes' or a contract library's (icontract, deal) or unresolved, and the dynamic code that may rebind names at run time. |
 | `ir/z3_encoder.py` | IR → Z3 terms with well-definedness (int → float overflow: `FLOAT_OVERFLOW`); spec encoding; loop-free function → Z3 (SSA, list-parameter aliasing). |
 | `engines/search.py` | Witness search: unbounded Z3 query, then the exact bounded-quantifier retry (ADR 0007). |
 | `engines/_common.py` | Private helpers shared by the engines (witness sizes, message wording, the `FLOAT_ABSTRACTION` text, sort tests); decides no verdict. |
@@ -64,7 +67,10 @@ or runs the user's code itself.
 | `runtime/base.py` | `FunctionExecutor` port and `ExecutionJob`/`ExecOutcome` models; `SuiteRunner` port and `ServedModule`/`SuiteRunJob`/`SuiteRunOutcome` models (ADR 0022). |
 | `runtime/sandbox.py` | `SubprocessExecutor`: runs functions in a resource-limited worker process. |
 | `runtime/worker.py` | The worker process entry point (`python -m custodes.runtime.worker`); imports each job's module with `importlib` as `__custodes_target__`. |
-| `runtime/processes.py` | Process-group helpers shared by the sandbox and the pytest runner: `wait_for_exit`, `kill_marked_processes` (environment-token scan), `signal_name`. |
+| `changes.py` | Incremental runs (ADR 0025): `changed_files(base, cwd=)` asks git (argument lists, no shell) which files changed since `HEAD` or the merge base of a ref, as a `ChangedFiles` set; failures are `ChangeSetError`. |
+| `runtime/capabilities.py` | Sandbox modes (ADR 0024): detects the platform's `PlatformFeatures`, picks the strongest `SandboxMode` (`linux-rlimit`, `posix-basic`, `subprocess-timeout`) or checks a requested one, and gives its `SandboxCapabilities` and warnings. |
+| `runtime/processes.py` | Process containment shared by the sandbox and the pytest runner: `start_contained` / `ContainedProcess` (a new session and `killpg` on POSIX; a job object, else `taskkill /T`, on Windows), `wait_for_exit`, `kill_marked_processes` (environment-token scan, Linux), `signal_name`. |
+| `runtime/windows_job.py` | Windows job objects through `ctypes` (`Job`: kill-on-close, assign, terminate); imported only on Windows. |
 | `runtime/pytest_runner.py` | `PytestRunner`: runs pytest on test files in fresh, resource-limited interpreter processes, watching which target files they import and running a mutant's text in place of its file. |
 | `runtime/pytest_bootstrap.py` | The script those processes run (standard library and pytest only): watches the target files' imports and serves a mutant from memory under its original path, runs pytest, writes a result file. |
 | `testaudit/discovery.py` | Which functions of a test file are tests (pytest's default rules, from the AST); import tables; test-file discovery and PEP 263 reading. |
@@ -77,17 +83,21 @@ or runs the user's code itself.
 | `testaudit/suite.py` | The `audit-tests` use case: discovery, static checks, mapping and mutation testing into an `AuditTestsReport`. |
 | `adapters/base.py` | `SpecAdapter` protocol and the suffix → adapter registry. |
 | `adapters/python_adapter.py` | Static extraction of `FunctionUnit`s from Python source (decorators/docstrings); a contract it does not audit is a load error. |
+| `adapters/library_contracts.py` | Reads one icontract or deal decorator (a lambda) as a clause text in Custodes' grammar, or explains why it cannot (ADR 0026). |
 | `adapters/smtlib_adapter.py` | Import of SMT-LIB2 spec files in Custodes' convention (other tools' VCs need translating; ADR 0015 §9). |
 | `api.py` | Application use cases: `audit_*` (including `audit_tests`), `diff_*`, `verify_*`, `score_*`. |
-| `bench/schema.py` | Benchmark task, trap and `RewardBreakdown` models. |
-| `bench/reward.py` | Deterministic RLVR reward (with a Python cross-check when floats or reference timeouts are involved, and a dispute search for float tasks). |
-| `bench/runner.py` | Benchmark execution and metric aggregation. |
+| `bench/schema.py` | Benchmark task, trap and `RewardBreakdown` models; test-suite tasks (`TestSuiteTask`) and their results; failure modes and surviving-mutant examples on every result. |
+| `bench/reward.py` | Deterministic RLVR reward (with a Python cross-check when floats or reference timeouts are involved, and a dispute search for float tasks); `score_spec` also returns the scored spec's failure modes and first surviving mutants. |
+| `bench/failure_modes.py` | Which failure modes a scored spec or an `audit-tests` report shows (`VACUOUS_PRECONDITION`, `WEAK_SPEC`, `NO_ASSERTIONS`, ..., `UNKNOWN`), read off the engines' results; no Z3 (ADR 0027). |
+| `bench/runner.py` | Benchmark execution and metric aggregation; a suite file holds spec tasks and test-suite tasks (`load_corpus`), and a test-suite task is audited with `audit-tests` in a scratch project. |
 | `llm/generator.py` | Optional multi-sample spec generation (Anthropic/OpenAI). |
-| `reporting/models.py` | All result/report models (`Finding`, `Witness`, engine reports, `AuditReport`, `AuditTestsReport`), the CI verdicts (`AuditReport.failure_reasons` / `passed`, ADR 0009) and the message helpers `score_texts`, `agree`, `counted`. |
+| `reporting/models.py` | All result/report models (`Finding`, `Witness`, engine reports, `AuditReport`, `AuditTestsReport`, `SandboxReport`: how code that ran was isolated, ADR 0024), the CI verdicts (`AuditReport.failure_reasons` / `passed`, ADR 0009) and the message helpers `score_texts`, `agree`, `counted`. |
 | `reporting/terminal.py` | Rich terminal rendering; the CLI consoles escape terminal control characters (`escape_controls`). |
 | `reporting/sarif.py` | SARIF 2.1.0 export. |
+| `reporting/markdown.py` | The deterministic Markdown benchmark report of `bench --report-md`, and the provenance it records (versions, seed, limits, command, `SOURCE_DATE_EPOCH`) (ADR 0027). |
 | `cli.py` | Typer CLI (`custodes audit|audit-tests|diff|disambiguate|bench|mcp`). |
-| `mcp_server.py` | MCP stdio server exposing four tools (ADR 0006, ADR 0015). |
+| `mcp_server.py` | MCP stdio server exposing five tools (ADR 0006, ADR 0015, ADR 0027). |
+| `mcp_test_audit.py` | The agent-facing summary of an `audit-tests` report (`AuditTestsResult`: flat findings with a one-sentence reason and a fix, survivors, ordered `next_steps`); no MCP SDK, no Z3. |
 
 ## 3. Shared semantics (all modules MUST agree)
 
@@ -321,6 +331,8 @@ class AuditConfig(BaseModel):
     exec_timeout_s: float (2.0); exec_total_timeout_s: float (120.0)
         # > 0, <= MAX_EXEC_TIMEOUT_S, finite (inf/nan: "Input should be a finite number")
     exec_memory_mb: int (2048, MIN_EXEC_MEMORY_MB..MAX_EXEC_MEMORY_MB)   # RLIMIT_AS, mapped memory
+        # (linux-rlimit mode only)
+    sandbox_mode: SandboxMode | None (None: the platform's strongest; ADR 0024)
     default_int_bound: int (1000, >= 1); quantifier_bound: int (8, 1..64)
     minimize_witnesses: bool (True); replay_witnesses: bool (True)
 DEFAULT_CONFIG = AuditConfig()
@@ -541,16 +553,23 @@ module-level `for i in range(3)`) is not looked up there.
 ```python
 # adapters/base.py
 @dataclass(frozen=True)
+class AdapterOptions:
+    contract_libraries: frozenset[ContractLibrary] = frozenset()  # also read these (ADR 0026)
+@dataclass(frozen=True)
 class AdapterResult:
     units: list[FunctionUnit]                         # successfully loaded functions, source order
     errors: list[SpecParseError]                      # one per function/file that could not be loaded
+    unread_contracts: Mapping[ContractLibrary, int]   # functions skipped because their only
+                                                      # contracts are a library's not enabled
 class SpecAdapter(Protocol):
     suffixes: tuple[str, ...]
+    def __init__(self, options: AdapterOptions | None = None) -> None
     def load_source(self, source: str, *, origin: str | None = None) -> AdapterResult
     def load_path(self, path: Path) -> AdapterResult  # AdapterError if unreadable
-def adapter_for(path: Path) -> SpecAdapter            # registry (suffix -> adapter class) in this module;
+def adapter_for(path: Path, options: AdapterOptions | None = None) -> SpecAdapter
+                                                      # registry (suffix -> adapter class) in this module;
                                                       # AdapterError if no adapter handles the suffix
-def load_path(path: Path) -> AdapterResult            # one file, via adapter_for
+def load_path(path: Path, options: AdapterOptions | None = None) -> AdapterResult  # via adapter_for
 def read_text(path: Path) -> str                      # UTF-8 read, AdapterError on failure
 ADAPTER_REGISTRY: dict[str, str]                      # suffix -> "module:Class" (imported lazily)
 
@@ -584,7 +603,14 @@ class PythonAdapter:                                  # suffixes (".py",)
     # "`NAME` is bound to Custodes' `ensures` at line L but also bound at line N (| bound
     # more than once | not by a plain assignment directly in the module body), so it may
     # not be that decorator when it is used" for an alias or decorator variable.
-    # Names bound only to another library (icontract.ensures) are foreign decorators.
+    # Names bound only to another library (icontract.ensure) are foreign decorators,
+    # unless options.contract_libraries enables it (ADR 0026, adapters/library_contracts.py):
+    # icontract.require/ensure and deal.pre/post/ensure lambdas become clauses, in decorator
+    # order with Custodes' own; deal.has/pure/safe/example add nothing; anything else of an
+    # enabled library is a per-function UNSUPPORTED_SPEC error.  A function whose only
+    # contracts are a library's not enabled is counted in unread_contracts; one that also has
+    # Custodes clauses is an error.  Implementation.contract_libraries records the libraries
+    # read, whose decorators the symbolic translator then treats as transparent.
     # Docstring clauses: lines indented deeper than the clause line continue it, with
     # indentation measured as inspect.cleandoc does (a tab advances to the next multiple
     # of 8 columns); in a clause with continuation lines a `#` comment (found by tokenize,
@@ -721,10 +747,32 @@ class ExecOutcome(BaseModel):  status: Literal["ok", "error", "timeout"];
 class FunctionExecutor(Protocol):
     def run(self, jobs: Sequence[ExecutionJob]) -> list[list[ExecOutcome]]
 
+# runtime/capabilities.py (ADR 0024; imports no z3)
+SandboxMode = Literal["linux-rlimit", "posix-basic", "subprocess-timeout"]   # strongest first
+ProcessCleanup = Literal["process-group-and-token-scan", "process-group", "job-object", "taskkill"]
+@dataclass(frozen=True)
+class PlatformFeatures: platform: str; resource_limits: bool; enforced_address_space_limit: bool;
+                        interval_timer: bool; process_groups: bool; token_scan: bool;
+                        job_objects: bool
+@dataclass(frozen=True)
+class SandboxCapabilities: mode: SandboxMode; memory_limit: bool; cpu_limit: bool;
+                           signal_timeouts: bool; process_groups: bool; token_scan: bool;
+                           job_objects: bool
+    @property process_cleanup -> ProcessCleanup
+    @property warnings -> tuple[str, ...]   # fixed sentences; () for linux-rlimit
+def current_features() -> PlatformFeatures
+def strongest_mode(features: PlatformFeatures) -> SandboxMode
+def sandbox_capabilities(requested: SandboxMode | None = None,
+                         features: PlatformFeatures | None = None) -> SandboxCapabilities
+    # SandboxModeError: unknown mode, or stronger than strongest_mode(features)
+
 # runtime/sandbox.py
 class SubprocessExecutor:
-    def __init__(self, config: AuditConfig) -> None
+    def __init__(self, config: AuditConfig) -> None   # SandboxModeError (config.sandbox_mode)
     def run(self, jobs: Sequence[ExecutionJob]) -> list[list[ExecOutcome]]
+    capabilities: SandboxCapabilities                 # the mode it runs in
+    sandbox_used: SandboxCapabilities | None          # None until a worker ran; the job
+                                                      # object can be missing in practice
         # ExecutionError if no worker can start, a job's inputs cannot be encoded, or the
         # config's exec_* limits are outside the validated ranges (only when validation was
         # bypassed, e.g. model_copy(update=...)): "cannot start the sandbox worker:
@@ -747,7 +795,10 @@ One worker process (`sys.executable -P -m custodes.runtime.worker`, env
 `CUSTODES_RUNTIME_CHECK=0`, `PYTHONHASHSEED=0`, `PYTHONDONTWRITEBYTECODE=1`, a
 random `CUSTODES_SANDBOX_TOKEN`; started in a scratch directory) runs all jobs.
 For each job it loads the module (below), calls the function per input under a
-per-call `signal.setitimer` timeout, and serialises results to JSON (non-JSON
+per-call timeout (`alarm: "signal"`: `signal.setitimer`; `alarm: "thread"`, the
+`subprocess-timeout` mode: a timer thread that calls `_thread.interrupt_main(SIGINT)`,
+with a per-call ticket so a late interrupt cannot hit the next call), and serialises
+results to JSON (non-JSON
 return values → `status="error"`, `error="unserialisable return type …"`;
 subclasses of int/float/str/list become the base type; limits: nesting depth
 100, 1,000,000 list elements, 16,000,000 characters).  Module top-level code has
@@ -871,7 +922,9 @@ Failures are charged precisely (ADR 0010):
   remaining inputs are `not run: N earlier calls of this job exceeded the per-call
   time limit (max_timeouts=M)`.
 
-Limits: `RLIMIT_AS = exec_memory_mb` (address space, not resident memory: the
+Limits (the request, protocol version 2, carries `memory_mb` and `cpu_s`, each `null`
+when the sandbox mode has no such limit, ADR 0024): `RLIMIT_AS = exec_memory_mb`
+(`linux-rlimit` only; address space, not resident memory: the
 bare worker already maps ≈ 250 MB under a locale from glibc's locale archive, such as
 `en_US.UTF-8`, and ≈ 35 MB under `LANG=C`), `RLIMIT_CPU` = wall clock + 30 s,
 `RLIMIT_CORE = 0`.  Inside the worker, a limit too large for `setrlimit`
@@ -1049,7 +1102,10 @@ def audit_unit(unit: FunctionUnit, config: AuditConfig, executor: FunctionExecut
     # said VIOLATED);
     # FunctionAudit.findings = all engine findings in that order.
 def audit_paths(paths: Sequence[Path], *, config: AuditConfig = DEFAULT_CONFIG,
-                fn_name: str | None = None, executor: FunctionExecutor | None = None) -> AuditReport
+                fn_name: str | None = None, executor: FunctionExecutor | None = None,
+                changed: ChangedFiles | None = None) -> AuditReport
+    # changed (ADR 0025): only changed files are read; AuditReport.changes = ChangeReport(
+    # base, merge_base, audited, skipped, no_targets); a missing path is still an error
     # files and directories (recursive, sorted, only suffixes with an adapter; hidden dirs,
     # __pycache__ and symlinked dirs are skipped); a load error becomes a CRITICAL
     # UNSUPPORTED_SPEC Finding in AuditReport.errors ("path:line: message", ADR 0013 §2) and
@@ -1105,9 +1161,21 @@ RewardBreakdown(validity_gate_passed, gate_failure, impl_consistency, mks (Engin
                 mks_component (the adjusted term, <= 0.3), pre_equivalent, post_credit,
                 post_relation: equivalent|candidate_implies_gold|gold_implies_candidate|none|unknown,
                 total_reward, notes)
-TrapResult(trap_id, kind, reward, caught); TaskResult(task_id, domain, gold, traps, error, elapsed_s)
-SuiteReport(suite, evaluate_traps, tasks, domain_mean_reward, gold_pass_rate, trap_catch_rate,
-            traps_total, traps_caught, wall_time_s)   # .failure_reasons, .passed
+TrapResult(trap_id, kind, reward, caught, failure_modes, surviving_mutants)
+TaskResult(task_id, domain, gold, traps, error, elapsed_s, gold_failure_modes,
+           gold_surviving_mutants)
+MutantExample(mutant_id, line, original, mutated, witness: Witness | None)
+    # at most MAX_MUTANT_EXAMPLES = 3 per spec or suite, the first in Engine 2's order
+SourceFile(path, source)   # path: relative, "/"-separated, `.py`, Python-name parts; source parses
+TestSuiteTask(kind="tests", task_id, domain, description, target: list[SourceFile] (one module,
+              or modules of one package directory), tests: list[SourceFile] (test_*.py or
+              *_test.py), planted: sorted subset of PLANTABLE_MODES)   # .target_path
+TestSuiteResult(task_id, domain, planted, found, caught, passed, mks, surviving_mutants, error,
+                elapsed_s)
+    # caught: planted ⊆ found when something was planted, else the audit passed
+SuiteReport(suite, evaluate_traps, tasks, test_suites, domain_mean_reward, gold_pass_rate,
+            trap_catch_rate, traps_total, traps_caught, wall_time_s)
+    # .failure_reasons, .passed (something ran and nothing failed), .test_suites_caught
 
 # bench/reward.py — the normative rules are its module docstring (ADR 0009, 0011 §5, 0012)
 def compute_rlvr_reward(candidate: SpecIR, gold: SpecIR, impl_source: str, *,
@@ -1134,14 +1202,34 @@ def compute_rlvr_reward(candidate: SpecIR, gold: SpecIR, impl_source: str, *,
     # output {v}, which the gold spec allows ...".  When Engine 4 finds the reference VIOLATED on a float task and the sampled
     # cross-check also found a violation, the consistency note adds "; in Python the
     # reference implementation violates the candidate on a sampled input too: ...".
+def score_spec(candidate, gold, impl_source, *, config=None, executor=None) -> ScoredSpec
+    # ScoredSpec(reward: RewardBreakdown, surviving_mutants: tuple[MutantExample, ...],
+    #            failure_modes: tuple[str, ...]); compute_rlvr_reward returns its .reward
+def surviving_examples(report: MutationReport) -> tuple[MutantExample, ...]
 def effective_spec(spec: SpecIR) -> SpecIR; def signature_problem(candidate, gold) -> str | None
 def reference_implementation(impl_source: str, gold: SpecIR) -> Implementation
 WEIGHT_IMPL, WEIGHT_MKS, WEIGHT_PRE, WEIGHT_POST, WEIGHT_POST_PARTIAL (Fractions)
 
+# bench/failure_modes.py (no Z3)
+MODE_DESCRIPTIONS: dict[str, str]   # report order: REPORTED_MODES first, then the others
+REPORTED_MODES = (VACUOUS_PRECONDITION, TAUTOLOGICAL_POSTCONDITION, WEAK_SPEC,
+                  TAUTOLOGICAL_ASSERTION, NO_ASSERTIONS, OVER_MOCKED_TEST, UNKNOWN)
+def spec_failure_modes(reward, *, min_mks, verification=None, mutation=None) -> tuple[str, ...]
+    # the gate failure (UNKNOWN for an undecided gate check), else IMPL_VIOLATION, WEAK_SPEC,
+    # PRECONDITION_/POSTCONDITION_DISAGREEMENT, and UNKNOWN for each undecided question
+def suite_failure_modes(report: AuditTestsReport) -> tuple[str, ...]
+    # every finding kind (SOLVER_UNKNOWN -> UNKNOWN), plus UNKNOWN when unknown mutants could
+    # bring a kill score below min_mks
+
 # bench/runner.py
 TRAP_REWARD_THRESHOLD = 0.85
+Corpus(tasks: tuple[BenchTask, ...], test_tasks: tuple[TestSuiteTask, ...])
+def load_corpus(name: str = "starter") -> Corpus             # both kinds of record
 def load_suite(name: str = "starter") -> list[BenchTask]     # datasets/<name>.jsonl or <name>_25.jsonl
-def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]
+def parse_corpus(text: str, *, origin: str = "<suite>") -> Corpus
+    # "kind": "spec" (the default) or "tests"; any other kind, and a task_id used twice
+    # across both kinds, is a SpecParseError
+def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]   # the spec tasks
     # records split at "\n" only (a trailing "\r" is ignored; U+2028, U+0085, \v, \f inside
     # strings do not split); every malformed line, oversized integers included, is a
     # SpecParseError "<path>:<line>: invalid JSON: ..." / "invalid benchmark task: ...";
@@ -1150,7 +1238,11 @@ def parse_suite(text: str, *, origin: str = "<suite>") -> list[BenchTask]
     # on every Python version (3.14's json reads deeper records than 3.11-3.13's)
 def trap_caught(kind: TrapKind, total_reward: float) -> bool  # gated kinds: == 0.0; others: < 0.85
 def evaluate_task(task, config=None, executor=None, *, evaluate_traps=True) -> TaskResult
-def run_tasks(tasks, *, evaluate_traps, config=None, jobs=None, suite="custom") -> SuiteReport
+def evaluate_test_task(task: TestSuiteTask, config=None) -> TestSuiteResult
+    # writes the target at the root and the tests under tests/ of a temporary project, then
+    # api.audit_tests(tests, target=..., project_root=root); needs pytest
+def run_tasks(tasks, *, evaluate_traps, config=None, jobs=None, suite="custom",
+              test_tasks=()) -> SuiteReport   # test-suite tasks run one after another, last
     # jobs > 1: a "spawn" ProcessPoolExecutor, max_tasks_per_child=1 (each task in a fresh
     # interpreter, ADR 0010); callers need an `if __name__ == "__main__":` guard
 def run_suite(name="starter", *, evaluate_traps, config=None, jobs=None) -> SuiteReport
@@ -1167,8 +1259,24 @@ ModelBenchReport(suite, model, samples, tasks, mean_reward, domain_mean_reward, 
     # .failed_tasks: tasks with error set (the CLI then exits 2 after printing, ADR 0013 §1)
 ```
 
-`SuiteReport.passed`: every gold spec scores exactly 1.0 and (with traps) every trap is
-caught; `failure_reasons` names each failing task and trap.
+`SuiteReport.passed`: at least one task ran, every gold spec scores exactly 1.0, (with traps)
+every trap is caught, and every test-suite task is judged as planted; `failure_reasons` names
+each failing task, trap and test suite.
+
+```python
+# reporting/markdown.py — `custodes bench --report-md PATH` (ADR 0027)
+MAX_LISTED_EXAMPLES = 10   # surviving mutants in the report, picked round-robin across specs
+Provenance(command, generated, fixed_time, custodes, python, z3, pytest, platform, seed,
+           timeout_ms, max_mutants, min_mks, sandbox, model, samples)
+def generated_at(environ=None) -> tuple[str, bool]
+    # SOURCE_DATE_EPOCH (digits only, else BenchReportError) or now; "%Y-%m-%dT%H:%M:%SZ"
+def collect_provenance(config, *, command, sandbox, model=None, samples=None,
+                       environ=None) -> Provenance
+def render_bench_markdown(report: SuiteReport | ModelBenchReport, provenance) -> str
+    # sections: Result, Failure modes (REPORTED_MODES always, then the others found), Results
+    # by task, Surviving mutants (diff fences longer than any backtick run inside), and
+    # Reproducibility.  No timings: the same inputs and versions give the same bytes.
+```
 
 ### 4.8 Interfaces
 
@@ -1225,6 +1333,8 @@ def to_sarif(report: AuditReport, *, base_path: Path | None = None) -> dict[str,
     # one result per finding: ruleId, level (critical→error, high→error, warning→warning,
     # info→note); for an AuditTestsReport: load errors, static findings, mutation findings,
     # then suppressed findings with "suppressions": [{"kind": "inSource"}];
+    # report.sandbox (if code ran) → run.properties.custodes.sandbox, and one
+    # invocations[0].toolExecutionNotifications {level "warning"} per sandbox warning (ADR 0024);
     # message.text (+ witness), locations[physicalLocation.artifactLocation.uri relative to
     # base_path with uriBaseId "%SRCROOT%", region.startLine ≥ 1], partialFingerprints.
     # Validates against tests/fixtures/sarif/sarif-schema-2.1.0.json.
@@ -1280,9 +1390,12 @@ def build_server(config: AuditConfig = DEFAULT_CONFIG) -> MCPServer   # mcp 2.x;
 def main(config: AuditConfig = DEFAULT_CONFIG) -> None                # `custodes mcp`
 # Tools (async; engine work in a worker thread from a dedicated anyio.CapacityLimiter(1), under
 # one module-level lock, one call at a time; queued calls wait in the event loop, ADR 0016 §3):
-#   audit_python_spec(source_code: str, fn_name: str | None = None, min_mks: float = 0.85)
+#   audit_python_spec(source_code: str, fn_name: str | None = None, min_mks: float = 0.85,
+#                     libraries: list["deal" | "icontract"] | None = None)
+#   (the contract tools audit source text, so they have no incremental mode)
 #       -> AuditResult(passed, failure_reasons, next_steps, min_mks, version,
-#                      functions: list[FunctionSummary], load_errors: list[Finding])
+#                      functions: list[FunctionSummary], load_errors: list[Finding],
+#                      sandbox: SandboxReport | None)
 #       next_steps: load errors, CRITICAL findings, undecided checks, the implementation's
 #       counterexample, <= MAX_LISTED_MUTANTS survivors, unclassified mutants, then
 #       UNDERSPECIFIED_OUTPUT / PARTIAL_CLAUSE warnings; stop when passed and next_steps == [].
@@ -1294,6 +1407,21 @@ def main(config: AuditConfig = DEFAULT_CONFIG) -> None                # `custode
 #   verify_python_impl(source_code: str, fn_name: str | None = None) -> VerifyResult
 #       VerificationSummary / VerificationResult carry cross_check_samples (int, default 0).
 #   score_spec_rlvr(candidate_source: str, gold_source: str, fn_name: str) -> RewardBreakdown
+#   audit_tests(tests: list[str] (min 1, non-empty), target: str | None = None,
+#               min_mks: float = 0.85, project_root: str | None = None,
+#               python: str | None = None, max_mutants: int = 50, changed_only: bool = False,
+#               base: str | None = None) -> AuditTestsResult   (mcp_test_audit.py)
+#       paths relative to project_root (else the server's cwd) are made absolute for
+#       api.audit_tests; with project_root, every string of the result has the root prefix
+#       stripped; `python` with a "/" is a path under project_root, else looked up on PATH.
+#       AuditTestsResult(passed, failure_reasons (the report's), next_steps, min_mks, version,
+#       tests_found, files, findings: list[AuditTestsFinding(finding_kind, severity, file,
+#       line, test, reason (first sentence), fix, witness, mutant_diff)], suppressed,
+#       functions: list[TargetFunctionSummary(... surviving_mutants, unknown_mutants <= 5)],
+#       mutation, changes, sandbox).  next_steps: unreadable files, gate findings (CRITICAL
+#       first), untested functions, survivors (<= 5 each, then a count), undecided mutants that
+#       could hide a low score, warnings.  Tool errors: nothing readable, changed_only + base,
+#       ChangeSetError, ExecutionError.
 # Arguments: extra="forbid", strings verbatim (no JSON pre-parsing), min_mks a strict number in
 # [0, 1].  Errors → isError tool results naming the argument (`source_code:7: …`); an
 # unparsable candidate in score_spec_rlvr scores 0.0 (SPEC_PARSE_ERROR).  Results:
@@ -1329,13 +1457,17 @@ def audit_tests(paths: Sequence[str | Path], *, target: str | Path | None = None
                 fail_on: Severity = DEFAULT_FAIL_ON,   # HIGH
                 python: str | None = None, jobs: int = 1, test_timeout_s: float = 300.0,
                 memory_mb: int = 4096, project_root: str | Path | None = None,
-                runner: SuiteRunner | None = None) -> AuditTestsReport
+                runner: SuiteRunner | None = None,
+                changed: ChangedFiles | None = None) -> AuditTestsReport
     # min_mks = config.min_mks; Hypothesis seed = config.random_seed; checks cancellation
-    # before returning.
+    # before returning.  changed (ADR 0025): static checks on changed test files only
+    # (unchanged ones are parsed for the mapping), mutation of changed target files only
+    # (unchanged ones become resolution_only); no changed target → skipped_reason.
 
 # testaudit/suite.py
 @dataclass(frozen=True) class SuiteAuditRequest: paths; target=None; mutation=True;
-    config=AuditConfig(); options=MutationOptions(); fail_on=HIGH; project_root=None
+    config=AuditConfig(); options=MutationOptions(); fail_on=HIGH; project_root=None;
+    changed: ChangedFiles | None = None
 def project_root(paths) -> Path      # nearest directory with pyproject.toml, setup.cfg,
                                      # setup.py, pytest.ini or tox.ini; else the cwd
 def audit_test_suite(request, runner_factory: Callable[[], SuiteRunner] | None)
@@ -1428,8 +1560,10 @@ class SuiteRunner(Protocol):
 
 # runtime/pytest_runner.py
 class PytestRunner:   # implements SuiteRunner
-    def __init__(self, *, python=None, jobs=1, memory_mb=4096, hypothesis_seed=0) -> None
+    def __init__(self, *, python=None, jobs=1, memory_mb=4096, hypothesis_seed=0,
+                 sandbox_mode: SandboxMode | None = None) -> None   # SandboxModeError
     def run(self, jobs) -> list[SuiteRunOutcome]
+    capabilities: SandboxCapabilities; sandbox_used: SandboxCapabilities | None
     # ExecutionError when the interpreter cannot start; OperationCancelled when cancelled;
     # KeyboardInterrupt / a cancelled outer token cancels the batch's own token, which kills
     # the running processes and drops the queued jobs (the caller waits in 0.2 s slices so
@@ -1440,9 +1574,11 @@ class PytestRunner:   # implements SuiteRunner
     # temporary directory), env = parent's + PYTHONHASHSEED=0,
     # PYTHONDONTWRITEBYTECODE=1, a per-run HYPOTHESIS_STORAGE_DIRECTORY, TMPDIR/TEMP/TMP and
     # RUN_TOKEN_ENV; --basetemp, report/log/debug outputs and the pytest cache in the run's
-    # directory; the read end of a pipe (pass_fds) whose EOF tells the run that Custodes
-    # died; rlimits AS = memory_mb, CPU = (timeout + 30 s) × cpu_count; killed (process
-    # group, then the token scan) at the timeout.  pytest exit 0 → passed, 1 → failed, 5 →
+    # directory; on POSIX the read end of a pipe (pass_fds) whose EOF tells the run that
+    # Custodes died (on Windows the job object ends the run with Custodes); rlimits AS =
+    # memory_mb (linux-rlimit), CPU = (timeout + 30 s) × cpu_count (not in
+    # subprocess-timeout); killed at the timeout by runtime.processes.ContainedProcess
+    # (process group and, in linux-rlimit, the token scan; job object or taskkill on Windows).  pytest exit 0 → passed, 1 → failed, 5 →
     # no_tests, else error; any collection error → error; a pytest-timeout failure →
     # timeout.  cli.main turns SIGTERM into the same unwinding as Ctrl-C (exit 143).
 

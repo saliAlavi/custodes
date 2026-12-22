@@ -43,6 +43,15 @@ name means at module level:
   cheap static screen, not a proof: a module that rebinds names through code
   it does not spell out (e.g. by importing itself) is not detected.
 
+* **Contract libraries** (ADR 0026).  Which names refer to ``icontract`` or
+  ``deal``: the modules (``import deal``, ``import icontract as ic``), their members
+  (``from deal import pre as precondition``, also ``from deal import *``) and
+  module-level variables bound to one of their contract decorators
+  (``positive = deal.pre(lambda x: x > 0)``, used as ``@positive``), with the same
+  rule as for Custodes' own: a name the module also binds in another way is
+  *unresolved* (:attr:`LibraryNames.unresolved`).  They are read for every
+  module; whether a library's contracts are audited is the reader's choice.
+
 ``from <module> import *`` from a module other than ``custodes`` may bind any
 name; :meth:`ModuleScope.shadowing_line` reports it for every name, but it does
 not make the bare contract-decorator names foreign (``from typing import *``
@@ -56,12 +65,18 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Final, Literal
 
 __all__ = [
     "CLAUSE_DECORATORS",
     "CONTRACT_DECORATORS",
+    "CONTRACT_LIBRARIES",
     "CONTRACT_MODULES",
+    "LIBRARY_DECORATORS",
+    "ContractLibrary",
     "DecoratorVariable",
+    "LibraryDecorator",
+    "LibraryNames",
     "ModuleScope",
     "bound_names",
     "dotted_name",
@@ -77,6 +92,40 @@ CLAUSE_DECORATORS = frozenset({"requires", "ensures", "invariant"})
 
 CONTRACT_MODULES = frozenset({"custodes", "custodes.contracts"})
 """Modules that export the contract decorators."""
+
+ContractLibrary = Literal["deal", "icontract"]
+"""A Python contract library whose decorators Custodes can read (ADR 0026)."""
+
+CONTRACT_LIBRARIES: Final[tuple[ContractLibrary, ...]] = ("deal", "icontract")
+"""Every :data:`ContractLibrary`, sorted."""
+
+LIBRARY_DECORATORS: Final[Mapping[ContractLibrary, frozenset[str]]] = {
+    "deal": frozenset(
+        {
+            "chain",
+            "dispatch",
+            "ensure",
+            "example",
+            "has",
+            "inherit",
+            "inv",
+            "post",
+            "pre",
+            "pure",
+            "raises",
+            "reason",
+            "safe",
+        }
+    ),
+    "icontract": frozenset({"ensure", "invariant", "require", "snapshot"}),
+}
+"""The members of each library that attach a contract when applied as decorators."""
+
+_LIBRARY_HELPERS: Final[Mapping[ContractLibrary, frozenset[str]]] = {
+    "deal": frozenset({"implies"}),
+    "icontract": frozenset(),
+}
+"""Other members a contract's lambda may call (``deal.implies(a, b)``)."""
 
 _CUSTODES_EXPORTS: dict[str, frozenset[str]] = {
     "custodes": CONTRACT_DECORATORS
@@ -283,6 +332,45 @@ class DecoratorVariable:
 
 
 @dataclass(frozen=True)
+class LibraryDecorator:
+    """A decorator of a contract library: ``@deal.pre(...)``, ``@icontract.require(...)``, ...
+
+    Attributes:
+        library: The library.
+        name: The member applied (``"pre"``, ``"require"``, ``"safe"``, ...), which
+            need not be one of :data:`LIBRARY_DECORATORS` (the reader decides).
+        call: The call holding the decorator's arguments; ``None`` for a bare
+            decorator (``@deal.safe``).  For a decorator variable it is the call in
+            the variable's assignment.
+        line: Line of the decorator.
+    """
+
+    library: ContractLibrary
+    name: str
+    call: ast.Call | None
+    line: int
+
+
+@dataclass(frozen=True)
+class LibraryNames:
+    """What a module's names refer to in the contract libraries (see the module docstring).
+
+    Attributes:
+        members: Local name -> ``(library, member)`` (``from deal import pre as p``).
+        modules: Local name -> library (``import deal``, ``import icontract as ic``).
+        variables: Local name -> ``(library, member, call)`` for a module-level
+            ``positive = deal.pre(lambda x: x > 0)``, used as ``@positive``.
+        unresolved: Local name -> ``(library, why)`` for a name bound to the library
+            and also otherwise, so it may not be the library's when it is used.
+    """
+
+    members: Mapping[str, tuple[ContractLibrary, str]] = field(default_factory=dict)
+    modules: Mapping[str, ContractLibrary] = field(default_factory=dict)
+    variables: Mapping[str, tuple[ContractLibrary, str, ast.Call]] = field(default_factory=dict)
+    unresolved: Mapping[str, tuple[ContractLibrary, str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class ModuleScope:
     """What the names of one module's global scope refer to.
 
@@ -307,6 +395,7 @@ class ModuleScope:
         dynamic_writes: Module globals such code may write by a literal name.
         writes_any_global: Line of the first such code that may write any module
             global (non-literal name, ``exec``/``eval``), or ``None``.
+        libraries: The names that refer to ``icontract`` or ``deal`` (ADR 0026).
     """
 
     bindings: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
@@ -321,6 +410,7 @@ class ModuleScope:
     dynamic_code: tuple[tuple[int, str], ...] = ()
     dynamic_writes: frozenset[str] = frozenset()
     writes_any_global: int | None = None
+    libraries: LibraryNames = field(default_factory=LibraryNames)
 
     @classmethod
     def empty(cls) -> ModuleScope:
@@ -398,6 +488,7 @@ class ModuleScope:
         modules.update(unambiguous(ours_modules))
         variables = _decorator_variables(tree, statements, lines, functions, modules, unresolved)
         dynamic, writes, any_write = _dynamic_code(tree, lines, facts)
+        libraries = _library_names(tree, statements, lines, declared)
         return cls(
             bindings={name: tuple(sorted(set(found))) for name, found in lines.items()},
             star_imports=tuple(star_imports),
@@ -409,7 +500,56 @@ class ModuleScope:
             dynamic_code=tuple(dynamic),
             dynamic_writes=frozenset(writes),
             writes_any_global=any_write,
+            libraries=libraries,
         )
+
+    def library_member(self, node: ast.expr) -> tuple[ContractLibrary, str] | None:
+        """``(library, member)`` if ``node`` names a member of a contract library, else ``None``.
+
+        ``deal.pre`` (with ``import deal``, or ``import deal as d`` and ``d.pre``) and
+        a name imported from the library (``from deal import pre``) resolve; a
+        decorator variable does not (see :meth:`library_decorator`).
+        """
+        if isinstance(node, ast.Name):
+            return self.libraries.members.get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            library = self.libraries.modules.get(node.value.id)
+            if library is not None:
+                return library, node.attr
+        return None
+
+    def library_decorator(self, decorator: ast.expr) -> LibraryDecorator | None:
+        """The contract-library decorator a whole decorator expression applies, or ``None``.
+
+        ``@deal.pre(...)``, ``@pre(...)`` (imported from deal), a bare ``@deal.safe``
+        and a decorator variable ``@positive`` resolve.  Calling a decorator
+        variable (``@positive(...)``) does not.
+        """
+        line = decorator.lineno
+        if isinstance(decorator, ast.Call):
+            callee = decorator.func
+            if isinstance(callee, ast.Name) and callee.id in self.libraries.variables:
+                return None
+            member = self.library_member(callee)
+            if member is None:
+                return None
+            return LibraryDecorator(member[0], member[1], decorator, line)
+        if isinstance(decorator, ast.Name) and decorator.id in self.libraries.variables:
+            library, name, call = self.libraries.variables[decorator.id]
+            return LibraryDecorator(library, name, call, line)
+        member = self.library_member(decorator)
+        if member is None:
+            return None
+        return LibraryDecorator(member[0], member[1], None, line)
+
+    def unresolved_library(self, node: ast.expr) -> tuple[ContractLibrary, str] | None:
+        """``(library, why)`` if ``node`` (a decorator or callee) starts with an unresolved name."""
+        callee = node.func if isinstance(node, ast.Call) else node
+        while isinstance(callee, ast.Attribute):
+            callee = callee.value
+        if not isinstance(callee, ast.Name):
+            return None
+        return self.libraries.unresolved.get(callee.id)
 
     def resolve_decorator(self, callee: ast.expr) -> str | None:
         """Canonical contract-decorator name of a decorator callee, or ``None`` if foreign.
@@ -793,3 +933,118 @@ def _custodes_imports(stmt: ast.stmt) -> dict[str, tuple[str, str]]:
             elif stmt.module == "custodes" and alias.name == "contracts":
                 found[local] = ("module", "custodes.contracts")
     return found
+
+
+def _library_of(name: str) -> ContractLibrary | None:
+    """The contract library a top-level module name is, if any."""
+    if name == "deal":
+        return "deal"
+    if name == "icontract":
+        return "icontract"
+    return None
+
+
+def _library_imports(stmt: ast.stmt) -> dict[str, tuple[str, ContractLibrary, str]]:
+    """Local names an import binds to a contract library: ``("module"|"member", library, member)``."""
+    found: dict[str, tuple[str, ContractLibrary, str]] = {}
+    if isinstance(stmt, ast.Import):
+        for alias in stmt.names:
+            top = alias.name.partition(".")[0]
+            library = _library_of(top)
+            if library is None:
+                continue
+            if alias.asname is None:
+                found[top] = ("module", library, "")
+            elif alias.name == top:
+                found[alias.asname] = ("module", library, "")
+    elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module is not None:
+        library = _library_of(stmt.module)
+        if library is None:
+            return found
+        for alias in stmt.names:
+            if alias.name == "*":
+                members = LIBRARY_DECORATORS[library] | _LIBRARY_HELPERS[library]
+                found.update({name: ("member", library, name) for name in members})
+            else:
+                found[alias.asname or alias.name] = ("member", library, alias.name)
+    return found
+
+
+def _library_names(
+    tree: ast.Module,
+    statements: Sequence[tuple[ast.stmt, frozenset[str]]],
+    lines: Mapping[str, Sequence[int]],
+    declared: Mapping[str, int],
+) -> LibraryNames:
+    """Resolve the names that refer to ``icontract`` or ``deal`` (see :class:`LibraryNames`)."""
+    registry: dict[str, set[tuple[str, ContractLibrary, str]]] = {}
+    first: dict[str, int] = {}
+    other: dict[str, int] = {}  # name -> first line binding it other than to a library
+    for stmt, _ in statements:
+        imported = _library_imports(stmt)
+        for name in bound_names(stmt):
+            if name not in imported:
+                other.setdefault(name, stmt.lineno)
+        for name, target in imported.items():
+            registry.setdefault(name, set()).add(target)
+            first.setdefault(name, stmt.lineno)
+    for name, line in declared.items():
+        other.setdefault(name, line)
+    members: dict[str, tuple[ContractLibrary, str]] = {}
+    modules: dict[str, ContractLibrary] = {}
+    unresolved: dict[str, tuple[ContractLibrary, str]] = {}
+    for local, imported_as in registry.items():
+        kind, library, member = min(imported_as)
+        if len(imported_as) == 1 and local not in other:
+            if kind == "module":
+                modules[local] = library
+            else:
+                members[local] = (library, member)
+            continue
+        how = (
+            f"also bound otherwise at line {other[local]}"
+            if local in other
+            else f"imported from {library} as different objects"
+        )
+        unresolved[local] = (
+            library,
+            f"`{local}` is imported from {library} at line {first[local]} but {how}, so it "
+            f"may not be {library}'s when the decorator runs",
+        )
+    scope = ModuleScope(libraries=LibraryNames(members=members, modules=modules))
+    top_level = {id(stmt) for stmt in tree.body}
+    variables: dict[str, tuple[ContractLibrary, str, ast.Call]] = {}
+    for stmt, _ in statements:
+        value: ast.expr | None
+        if isinstance(stmt, ast.Assign):
+            targets, value = list(stmt.targets), stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if not isinstance(value, ast.Call):
+            continue
+        applied = scope.library_member(value.func)
+        if applied is None or applied[1] not in LIBRARY_DECORATORS[applied[0]]:
+            continue
+        library, member = applied
+        simple = all(isinstance(t, ast.Name) for t in targets)
+        for name in (n for t in targets for n in _target_names(t)):
+            bound = list(lines.get(name, ()))
+            if simple and id(stmt) in top_level and bound == [stmt.lineno]:
+                variables[name] = (library, member, value)
+                continue
+            others = [b for b in bound if b != stmt.lineno]
+            where = (
+                f"also bound at line {others[0]}"
+                if others
+                else "bound more than once"
+                if len(bound) > 1
+                else "not by a plain assignment directly in the module body"
+            )
+            unresolved[name] = (
+                library,
+                f"`{name}` is bound to `{library}.{member}(...)` at line {stmt.lineno} but "
+                f"{where}, so it may not be that contract when it is used",
+            )
+    return LibraryNames(members, modules, variables, unresolved)

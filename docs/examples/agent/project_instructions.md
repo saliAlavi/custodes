@@ -17,3 +17,15 @@
   reports between the old version (`git show HEAD:<file>`) and the new one.
 - `UNKNOWN` is not a pass, and `VERIFIED_BOUNDED` means tested, not proved. Tell me which
   result you got.
+
+## Tests (Custodes)
+
+- After you write or change tests, audit them with
+  `custodes audit-tests <test files> --target <the code they test>` and fix what the Verdict
+  lists. Repeat until the audit passes.
+- Kill a surviving mutant with a test whose expected value differs between the original and
+  the mutant, on an input where the two disagree. Take the expected value from the
+  requirement, not from running the code.
+- Never add an assertion that holds whatever the code does (`is not None`, `isinstance`, a
+  loose bound), and never delete, skip or loosen a test, or mock the code under test, to make
+  the audit pass. If a mutant cannot be killed, tell me why.

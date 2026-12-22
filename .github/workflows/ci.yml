@@ -1,6 +1,8 @@
-# Continuous integration: lint and type checks, the full test suite on every supported
-# Python version, a build of the distribution with a smoke test of the installed wheel,
-# and a run of the reusable action (action.yml) on this repository's examples.
+# Continuous integration: lint and type checks (for Linux, Windows and macOS), the full test
+# suite on every supported Python version, the portable tests and command-line runs on macOS
+# and Windows, a build of the distribution with a smoke test of the installed wheel, the
+# offline regression benchmark with its Markdown report, and a run of the reusable action
+# (action.yml) on this repository's examples.
 #
 # Every action is pinned to a commit SHA, with its release in a comment; Dependabot
 # (.github/dependabot.yml) proposes updates.
@@ -47,6 +49,14 @@ jobs:
       - name: mypy --strict
         run: uv run mypy src/custodes
 
+      # Every POSIX-only call must sit behind a sys.platform check (ADR 0024); mypy checks
+      # the code as each platform sees it.
+      - name: mypy --strict for Windows
+        run: uv run mypy --platform win32 src/custodes
+
+      - name: mypy --strict for macOS
+        run: uv run mypy --platform darwin src/custodes
+
   test:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -78,6 +88,121 @@ jobs:
       - name: Run the test suite
         if: matrix.python-version != '3.11'
         run: uv run pytest -q
+
+  # macOS and Windows (ADR 0024): the static checks must behave as on Linux, and code runs in
+  # the platform's own sandbox mode (posix-basic, subprocess-timeout).  The full suite stays
+  # on Linux: many of its tests check Linux-only isolation (RLIMIT_AS, /proc).
+  portable:
+    name: Portable tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.11", "3.14"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the project and the dev tools
+        run: uv sync --locked --all-extras
+
+      - name: Run the portable tests
+        run: >-
+          uv run pytest -q
+          tests/test_sandbox_modes.py
+          tests/test_contracts.py tests/test_evaluator.py tests/test_parser.py
+          tests/test_python_adapter.py tests/test_smtlib_adapter.py
+          tests/test_ir_and_z3.py tests/test_z3_encoder.py tests/test_solver.py
+          tests/test_vacuity.py tests/test_equivalence.py tests/test_search.py
+          tests/test_sampling.py tests/test_mutants.py tests/test_verifier.py
+          tests/test_mutation.py tests/test_audit_tests_static.py
+          tests/test_reporting_models.py tests/test_terminal.py tests/test_sarif.py
+
+      - name: Audit the examples from the command line
+        run: |
+          uv run custodes audit examples/withdraw.py examples/withdraw.smt2 -o audit.json
+          status=0
+          uv run custodes audit examples/weak_withdraw.py || status=$?
+          test "$status" -eq 1 || { echo "::error::weak_withdraw.py must fail the gate (exit 1), got $status"; exit 1; }
+          status=0
+          uv run custodes diff examples/withdraw.py examples/weak_withdraw.py --fn withdraw || status=$?
+          test "$status" -eq 1 || { echo "::error::the two withdraw specs differ: diff must exit 1, got $status"; exit 1; }
+
+      - name: Audit the fixture test suite, with mutation testing
+        run: |
+          status=0
+          uv run custodes audit-tests tests/fixtures/audit_tests/tests \
+            --target tests/fixtures/audit_tests/src -o audit-tests.json || status=$?
+          test "$status" -eq 1 || { echo "::error::the fixture's weak tests must fail the gate (exit 1), got $status"; exit 1; }
+
+      - name: Check the sandbox mode and the findings in the reports
+        run: |
+          uv run python - <<'PY'
+          import json, sys
+          expected = "subprocess-timeout" if sys.platform == "win32" else "posix-basic"
+          audit = json.load(open("audit.json", encoding="utf-8"))
+          tests = json.load(open("audit-tests.json", encoding="utf-8"))
+          assert audit["passed"], audit["failure_reasons"]
+          for report in (audit, tests):
+              assert report["sandbox"]["mode"] == expected, report["sandbox"]
+              assert report["sandbox"]["warnings"], report["sandbox"]
+          kinds = {f["kind"] for fn in tests["mutation"]["functions"] for f in fn["findings"]}
+          assert "WEAK_TEST_SUITE" in kinds, kinds
+          print("sandbox:", expected, "| findings:", sorted(kinds))
+          PY
+
+  # The offline regression corpus (src/custodes/bench/datasets/regression.jsonl): every
+  # planted failure mode of its specs and test suites must be caught, and the good ones must
+  # pass. The Markdown report goes to the job summary and is kept as an artifact. With
+  # SOURCE_DATE_EPOCH set to the commit's time, the same commit gives the same report.
+  regression:
+    name: Regression benchmark and report
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+
+      - name: Install the project and the dev tools
+        run: uv sync --locked --all-extras
+
+      - name: Run the regression corpus
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          uv run custodes bench --suite regression --evaluate-traps --report-md bench-report.md
+
+      - name: Show the report in the job summary
+        if: always()
+        run: |
+          if test -f bench-report.md; then cat bench-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-report
+          path: bench-report.md
+          if-no-files-found: warn
 
   build:
     name: Build and smoke-test the distribution
@@ -151,3 +276,26 @@ jobs:
         run: |
           test "$OUTCOME" = failure || { echo "::error::expected the weak audit to fail, got $OUTCOME"; exit 1; }
           grep -q '"ruleId": "WEAK_SPEC"' weak.sarif
+
+      - name: Audit specs and a weak test suite together, which must fail the gate
+        id: both
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: both
+          paths: examples/withdraw.smt2
+          tests: tests/fixtures/audit_tests/tests
+          sarif-file: both.sarif
+          tests-sarif-file: both-tests.sarif
+          upload-sarif: "false"
+
+      - name: Check that only the test suite failed
+        env:
+          OUTCOME: ${{ steps.both.outcome }}
+          AUDIT_EXIT: ${{ steps.both.outputs.audit-exit-code }}
+          TESTS_EXIT: ${{ steps.both.outputs.tests-exit-code }}
+        run: |
+          test "$OUTCOME" = failure || { echo "::error::expected the run to fail, got $OUTCOME"; exit 1; }
+          test "$AUDIT_EXIT" = 0 || { echo "::error::the spec audit must pass, got $AUDIT_EXIT"; exit 1; }
+          test "$TESTS_EXIT" = 1 || { echo "::error::the test audit must fail, got $TESTS_EXIT"; exit 1; }
+          grep -q '"ruleId": "NO_ASSERTIONS"' both-tests.sarif

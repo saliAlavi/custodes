@@ -8,6 +8,11 @@ models validate everything that can be checked without a solver when a task is
 built: the signature parses, every spec parses against it, and the reference
 implementation defines the function with exactly that signature.
 
+A suite may also hold :class:`TestSuiteTask` records (``"kind": "tests"``): a small
+module and its tests, with the failure modes planted in the tests (none for a good
+suite).  ``custodes bench`` audits them with ``audit-tests``
+(:class:`TestSuiteResult`).
+
 :class:`RewardBreakdown` is the result of the deterministic RLVR reward
 (:func:`custodes.bench.reward.compute_rlvr_reward`); :class:`TaskResult` and
 :class:`SuiteReport` are what the benchmark runner (:mod:`custodes.bench.runner`)
@@ -44,6 +49,7 @@ from custodes.ir.parser import (
     parse_signature,
 )
 from custodes.ir.schema import Param, SpecIR, TypeInfo
+from custodes.reporting.models import FindingKind, Witness
 
 __all__ = [
     "POST_CREDIT_VALUES",
@@ -52,13 +58,17 @@ __all__ = [
     "Domain",
     "ModelBenchReport",
     "ModelTaskResult",
+    "MutantExample",
     "ParamSpec",
     "PostRelation",
     "RewardBreakdown",
     "Signature",
+    "SourceFile",
     "SpecSource",
     "SuiteReport",
     "TaskResult",
+    "TestSuiteResult",
+    "TestSuiteTask",
     "Trap",
     "TrapKind",
     "TrapResult",
@@ -315,6 +325,129 @@ class BenchTask(_Model):
 
 
 # ---------------------------------------------------------------------------
+# Test-suite tasks
+# ---------------------------------------------------------------------------
+
+UNKNOWN_MODE: Literal["UNKNOWN"] = "UNKNOWN"
+"""The failure mode of a result that a solver query or a run could not decide."""
+
+PLANTABLE_MODES: frozenset[str] = frozenset(
+    {
+        FindingKind.NO_ASSERTIONS.value,
+        FindingKind.TAUTOLOGICAL_ASSERTION.value,
+        FindingKind.BROAD_EXCEPTION_SWALLOW.value,
+        FindingKind.OVER_MOCKED_TEST.value,
+        FindingKind.TRIVIAL_HYPOTHESIS_ASSUME.value,
+        FindingKind.WEAK_TEST_SUITE.value,
+    }
+)
+"""The failure modes a :class:`TestSuiteTask` can plant (the ``audit-tests`` finding kinds)."""
+
+
+def _relative_module_path(path: str) -> str:
+    """A ``/``-separated relative path of a ``.py`` file that stays inside its directory."""
+    parts = path.split("/")
+    if (
+        not path.endswith(".py")
+        or path.startswith("/")
+        or "\\" in path
+        or ":" in path
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise ValueError(
+            f"`{path}` must be a relative path of a `.py` file, with `/` between directories "
+            "and no `.` or `..` parts"
+        )
+    for part in parts:
+        if not part.removesuffix(".py").isidentifier():
+            raise ValueError(f"`{path}`: `{part}` is not a Python module or package name")
+    return path
+
+
+class SourceFile(_Model):
+    """One file of a :class:`TestSuiteTask`: where it goes and what it holds."""
+
+    path: Annotated[str, AfterValidator(_relative_module_path)]
+    source: str
+
+    @field_validator("source")
+    @classmethod
+    def _parses_as_python(cls, source: str) -> str:
+        try:
+            ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+            raise ValueError(f"not valid Python: {exc}") from None
+        return source
+
+
+class TestSuiteTask(_Model):
+    """A benchmark task for ``audit-tests``: a module, its tests, and their planted flaws.
+
+    ``custodes bench`` writes ``target`` into a scratch project directory (the tests'
+    working directory, so ``import pricing`` finds ``pricing.py``) and ``tests`` into its
+    ``tests/`` directory, and audits the tests with the target mutated.  The target is
+    one module, or modules of one package directory (``shop/pricing.py``,
+    ``shop/tax.py``).  The task is caught when every planted failure mode is reported;
+    a task with nothing planted (a good suite) is caught when its audit passes.
+
+    Attributes:
+        kind: ``"tests"`` (what tells this record from a :class:`BenchTask` in a suite).
+        task_id: Unique within the suite.
+        domain: The application domain.
+        description: What the tests get wrong (or that they are good).
+        target: The code under test.
+        tests: The test files (``test_*.py``).
+        planted: The failure modes the tests contain (:data:`PLANTABLE_MODES`), sorted and
+            without repeats; empty for a good suite.
+    """
+
+    __test__ = False  # not a pytest test class, despite its name
+
+    kind: Literal["tests"]
+    task_id: _Identifier
+    domain: Domain
+    description: str = Field(min_length=1)
+    target: list[SourceFile] = Field(min_length=1)
+    tests: list[SourceFile] = Field(min_length=1)
+    planted: list[str] = Field(default_factory=list)
+
+    @field_validator("planted")
+    @classmethod
+    def _plantable(cls, modes: list[str]) -> list[str]:
+        unknown = sorted(set(modes) - PLANTABLE_MODES)
+        if unknown:
+            raise ValueError(
+                f"cannot plant {', '.join(unknown)}; the failure modes of tests are "
+                + ", ".join(sorted(PLANTABLE_MODES))
+            )
+        return sorted(set(modes))
+
+    @model_validator(mode="after")
+    def _distinct_files(self) -> TestSuiteTask:
+        if len(self.target) > 1 and len({f.path.split("/")[0] for f in self.target}) != 1:
+            raise ValueError("target: several modules must be in one package directory")
+        if self.target_path.split("/")[0] == "tests":
+            raise ValueError("target: `tests` is where the tests go")
+        for label, files in (("target", self.target), ("tests", self.tests)):
+            paths = [f.path for f in files]
+            if len(set(paths)) != len(paths):
+                raise ValueError(f"{label}: a path is given twice")
+        for test in self.tests:
+            name = test.path.rsplit("/", 1)[-1]
+            if not (name.startswith("test_") or name.endswith("_test.py")):
+                raise ValueError(f"tests: `{test.path}` is not named `test_*.py` or `*_test.py`")
+        return self
+
+    @property
+    def target_path(self) -> str:
+        """What ``audit-tests --target`` gets, relative to the project: the module, or the
+        package directory."""
+        if len(self.target) == 1:
+            return self.target[0].path
+        return self.target[0].path.split("/")[0]
+
+
+# ---------------------------------------------------------------------------
 # Rewards
 # ---------------------------------------------------------------------------
 
@@ -394,6 +527,60 @@ class RewardBreakdown(_Model):
         return self
 
 
+class MutantExample(_Model):
+    """A surviving mutant, kept short for reports: the changed line and a witness.
+
+    Attributes:
+        mutant_id: The mutant's id in its run (``M004``).
+        line: The changed line of the implementation (``None`` if unknown).
+        original: The original code at the change.
+        mutated: The mutant's code there.
+        witness: An input on which the mutant's output differs from the original's
+            (``None`` when the run that let it through gives none, as a test run does).
+    """
+
+    mutant_id: str
+    line: int | None = None
+    original: str
+    mutated: str
+    witness: Witness | None = None
+
+
+MAX_MUTANT_EXAMPLES = 3
+"""Surviving mutants kept per scored spec or test suite."""
+
+
+class TestSuiteResult(_Model):
+    """How ``audit-tests`` judged one :class:`TestSuiteTask`.
+
+    Attributes:
+        task_id: The task.
+        domain: Its domain.
+        planted: The planted failure modes.
+        found: The failure modes the audit reported (finding kinds, and ``UNKNOWN`` for
+            undecided checks and runs), sorted.
+        caught: Every planted mode was found; for a good suite, the audit passed.
+        passed: The audit's own verdict.
+        mks: The lowest kill score of a target function (``None`` when none was measured).
+        surviving_mutants: Up to three mutants the tests let through.
+        error: Why the task could not be audited (``None`` when it was).
+        elapsed_s: Wall-clock time (not deterministic).
+    """
+
+    __test__ = False
+
+    task_id: str
+    domain: Domain
+    planted: list[str] = Field(default_factory=list)
+    found: list[str] = Field(default_factory=list)
+    caught: bool = False
+    passed: bool = False
+    mks: float | None = Field(default=None, ge=0.0, le=1.0)
+    surviving_mutants: list[MutantExample] = Field(default_factory=list)
+    error: str | None = None
+    elapsed_s: float = 0.0
+
+
 # ---------------------------------------------------------------------------
 # Runner results
 # ---------------------------------------------------------------------------
@@ -405,13 +592,18 @@ class TrapResult(_Model):
     ``caught`` is true when the trap scored as its kind requires: exactly
     ``0.0`` for vacuous/tautological traps, strictly below
     :data:`custodes.bench.runner.TRAP_REWARD_THRESHOLD` (0.85) for weak and
-    inequivalent ones.
+    inequivalent ones.  ``failure_modes`` says how it fails
+    (:func:`~custodes.bench.failure_modes.spec_failure_modes`), and
+    ``surviving_mutants`` holds up to :data:`MAX_MUTANT_EXAMPLES` wrong implementations
+    the trap accepts.
     """
 
     trap_id: str
     kind: TrapKind
     reward: RewardBreakdown
     caught: bool
+    failure_modes: list[str] = Field(default_factory=list)
+    surviving_mutants: list[MutantExample] = Field(default_factory=list)
 
 
 class TaskResult(_Model):
@@ -419,12 +611,16 @@ class TaskResult(_Model):
 
     ``gold`` is ``None`` (and ``error`` set) when the task could not be
     evaluated at all; ``traps`` is empty when traps were not evaluated.
-    ``elapsed_s`` is wall-clock time and the only non-deterministic field.
+    ``gold_failure_modes`` should be empty for a good task; ``gold_surviving_mutants``
+    holds up to :data:`MAX_MUTANT_EXAMPLES` wrong implementations the gold spec accepts.  ``elapsed_s`` is wall-clock time and the
+    only non-deterministic field.
     """
 
     task_id: str
     domain: Domain
     gold: RewardBreakdown | None = None
+    gold_failure_modes: list[str] = Field(default_factory=list)
+    gold_surviving_mutants: list[MutantExample] = Field(default_factory=list)
     traps: list[TrapResult] = Field(default_factory=list)
     error: str | None = None
     elapsed_s: float = 0.0
@@ -453,12 +649,14 @@ class SuiteReport(_Model):
         trap_catch_rate: Fraction of traps caught; ``None`` without traps.
         traps_total: Number of traps scored.
         traps_caught: Number of traps caught.
+        test_suites: One result per :class:`TestSuiteTask`, in suite order.
         wall_time_s: Wall-clock duration of the run.
     """
 
     suite: str
     evaluate_traps: bool
     tasks: list[TaskResult] = Field(default_factory=list)
+    test_suites: list[TestSuiteResult] = Field(default_factory=list)
     domain_mean_reward: dict[str, float] = Field(default_factory=dict)
     gold_pass_rate: float = Field(ge=0.0, le=1.0)
     trap_catch_rate: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -483,12 +681,26 @@ class SuiteReport(_Model):
                         f"`{task.task_id}`: {trap.kind.value} trap `{trap.trap_id}` scored "
                         f"{trap.reward.total_reward:.4f}, not {wanted}"
                     )
+        for suite in self.test_suites:
+            if suite.error is not None:
+                reasons.append(f"`{suite.task_id}`: could not be audited: {suite.error}")
+            elif not suite.caught and not suite.planted:
+                reasons.append(f"`{suite.task_id}`: the good test suite did not pass its audit")
+            elif not suite.caught:
+                missed = sorted(set(suite.planted) - set(suite.found))
+                reasons.append(f"`{suite.task_id}`: planted {', '.join(missed)} not reported")
         return reasons
 
     @property
+    def test_suites_caught(self) -> int:
+        """Number of test-suite tasks judged as planted."""
+        return sum(1 for suite in self.test_suites if suite.caught)
+
+    @property
     def passed(self) -> bool:
-        """True when every gold spec scored 1.0 and every evaluated trap was caught."""
-        return bool(self.tasks) and not self.failure_reasons
+        """True when every gold spec scored 1.0, every evaluated trap was caught, and every
+        test-suite task was judged as planted."""
+        return bool(self.tasks or self.test_suites) and not self.failure_reasons
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +720,11 @@ class CandidateResult(_Model):
             ``gate_failure`` ``GENERATION_ERROR``.
         reward: The reward against the task's gold spec
             (:func:`~custodes.bench.runner.score_candidates`).
+        failure_modes: How the candidate fails
+            (:func:`~custodes.bench.failure_modes.spec_failure_modes`); empty when it does
+            its job.
+        surviving_mutants: Up to :data:`MAX_MUTANT_EXAMPLES` wrong implementations the
+            candidate accepts.
     """
 
     index: int
@@ -515,6 +732,8 @@ class CandidateResult(_Model):
     ensures: list[str] = Field(default_factory=list)
     generation_error: str | None = None
     reward: RewardBreakdown
+    failure_modes: list[str] = Field(default_factory=list)
+    surviving_mutants: list[MutantExample] = Field(default_factory=list)
 
 
 class ModelTaskResult(_Model):
@@ -545,6 +764,8 @@ class ModelBenchReport(_Model):
         mean_reward: Mean of the tasks' mean rewards (a task that could not be
             scored counts as ``0.0``).
         domain_mean_reward: The same mean per :class:`Domain`.
+        test_suites_skipped: :class:`TestSuiteTask` records of the suite, which a model
+            run does not score (the model writes specs, not tests).
         wall_time_s: Wall-clock duration of generation and scoring.
     """
 
@@ -552,6 +773,7 @@ class ModelBenchReport(_Model):
     model: str
     samples: int = Field(ge=1)
     tasks: list[ModelTaskResult] = Field(default_factory=list)
+    test_suites_skipped: int = Field(default=0, ge=0)
     mean_reward: float = Field(ge=0.0, le=1.0)
     domain_mean_reward: dict[str, float] = Field(default_factory=dict)
     wall_time_s: float = 0.0

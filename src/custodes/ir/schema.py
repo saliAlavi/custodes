@@ -25,6 +25,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
+from custodes.ir.module_scope import ContractLibrary
+
 # ---------------------------------------------------------------------------
 # Types
 # ---------------------------------------------------------------------------
@@ -475,6 +477,11 @@ class Implementation(BaseModel):
             ``sys.path`` during sandboxed execution).
         lineno: 1-based line of the ``def`` in ``module_source``.
         constants: Module-level ``NAME = <literal>`` constants visible to the body.
+        contract_libraries: The contract libraries (``icontract``, ``deal``) whose
+            decorators on the ``def`` were read into its spec (ADR 0026).  The
+            symbolic translator treats those decorators as it treats Custodes' own:
+            on a valid input, they return what the body returns or raise when the
+            body breaks the contract, which the engines count as breaking it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -485,6 +492,7 @@ class Implementation(BaseModel):
     module_path: str | None = None
     lineno: int = 1
     constants: dict[str, ConstValue] = Field(default_factory=dict)
+    contract_libraries: tuple[ContractLibrary, ...] = ()
 
     def function_ast(self) -> ast.FunctionDef:
         """The module-level ``def function_name`` at line ``lineno`` of ``module_source``.

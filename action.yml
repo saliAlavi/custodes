@@ -1,28 +1,74 @@
 name: Custodes spec audit
 description: >-
-  Audit specifications (Python @requires/@ensures contracts and SMT-LIB2 specs) with Custodes
-  and report the findings as GitHub code scanning alerts. Fails the step when the CI gate fails.
+  Audit specifications (Python @requires/@ensures contracts and SMT-LIB2 specs) and test suites
+  (do the tests check anything? do they catch mutants?) with Custodes, and report the findings
+  as GitHub code scanning alerts. Fails the step when the CI gate fails.
 author: Ali Alavi
 branding:
   icon: shield
   color: blue
 
 inputs:
+  mode:
+    description: >-
+      What to run: `audit` (the specs in `paths`, as in earlier versions), `audit-tests` (the
+      test suite in `tests`), or `both`.
+    required: false
+    default: audit
   paths:
     description: >-
-      Files or directories to audit, separated by spaces or newlines. Directories are searched
-      recursively for .py, .smt2 and .smt files. Paths are relative to the working directory.
-    required: true
+      Files or directories to audit (modes `audit` and `both`), separated by spaces or
+      newlines. Directories are searched recursively for .py, .smt2 and .smt files. Paths are
+      relative to the working directory.
+    required: false
+    default: ""
+  tests:
+    description: >-
+      Test files or directories for `custodes audit-tests` (modes `audit-tests` and `both`),
+      separated by spaces or newlines.
+    required: false
+    default: tests
+  target:
+    description: >-
+      The code under test for `custodes audit-tests --target` (a file or a directory): its
+      functions are mutated and the tests that use them must fail. Empty: only the static
+      checks of the tests run.
+    required: false
+    default: ""
+  base-ref:
+    description: >-
+      Audit only the files changed since the merge base of this git ref and HEAD (`--base`),
+      for example `origin/main`: in a pull request, `origin/` followed by its base branch
+      (`github.base_ref`). Needs the history: check out with `fetch-depth: 0`. Empty: audit
+      every file.
+    required: false
+    default: ""
+  min-mks:
+    description: >-
+      The minimum mutation kill score (`--min-mks`, 0 to 1) for both commands. Empty: the
+      default, 0.85.
+    required: false
+    default: ""
   args:
     description: >-
       Extra options for `custodes audit`, separated by spaces, for example
       `--min-mks 0.9 --timeout-ms 10000`.
     required: false
     default: ""
+  tests-args:
+    description: >-
+      Extra options for `custodes audit-tests`, separated by spaces, for example
+      `--fail-on critical --jobs 2`.
+    required: false
+    default: ""
   sarif-file:
-    description: Where to write the SARIF 2.1.0 report.
+    description: Where to write the SARIF 2.1.0 report of `custodes audit`.
     required: false
     default: custodes.sarif
+  tests-sarif-file:
+    description: Where to write the SARIF 2.1.0 report of `custodes audit-tests`.
+    required: false
+    default: custodes-tests.sarif
   upload-sarif:
     description: >-
       "true" uploads the report to GitHub code scanning (the job needs
@@ -32,10 +78,11 @@ inputs:
     default: "true"
   category:
     description: >-
-      The code scanning category of the upload. An upload replaces the alerts of the
-      previous upload with the same category, and one job can upload each category only
-      once, so give each use of the action in a workflow (each job, matrix leg or step that
-      audits other paths) its own category.
+      The code scanning category of the upload (the `audit-tests` report uses this category
+      followed by `-tests`). An upload replaces the alerts of the previous upload with the
+      same category, and one job can upload each category only once, so give each use of
+      the action in a workflow (each job, matrix leg or step that audits other paths) its own
+      category.
     required: false
     default: custodes
   python-version:
@@ -52,12 +99,22 @@ inputs:
 outputs:
   exit-code:
     description: >-
-      The exit code of `custodes audit`: 0 the gate passed, 1 the gate failed, 2 nothing could
-      be loaded or an internal error.
+      The exit code of the run: 0 the gate passed (or, with `base-ref`, no changed file was
+      found: NO_TARGETS), 1 the gate failed, 2 nothing could be loaded or an internal error.
+      In mode `both`, the larger of the two commands' codes.
     value: ${{ steps.audit.outputs.exit_code }}
+  audit-exit-code:
+    description: The exit code of `custodes audit` (empty in mode `audit-tests`).
+    value: ${{ steps.audit.outputs.audit_exit_code }}
+  tests-exit-code:
+    description: The exit code of `custodes audit-tests` (empty in mode `audit`).
+    value: ${{ steps.audit.outputs.tests_exit_code }}
   sarif-file:
-    description: The path of the SARIF report.
+    description: The path of the SARIF report of `custodes audit`.
     value: ${{ inputs.sarif-file }}
+  tests-sarif-file:
+    description: The path of the SARIF report of `custodes audit-tests`.
+    value: ${{ inputs.tests-sarif-file }}
 
 runs:
   using: composite
@@ -90,29 +147,70 @@ runs:
         "$SETUP_UV_PATH" tool install --force --python "$PYTHON_VERSION" "$requirement"
         echo "executable=$("$SETUP_UV_PATH" tool dir --bin)/custodes" >> "$GITHUB_OUTPUT"
 
-    - name: Audit the specifications
+    - name: Run Custodes
       id: audit
       shell: bash
       env:
         CUSTODES: ${{ steps.install.outputs.executable }}
+        MODE: ${{ inputs.mode }}
         AUDIT_PATHS: ${{ inputs.paths }}
         AUDIT_ARGS: ${{ inputs.args }}
         SARIF_FILE: ${{ inputs.sarif-file }}
+        TEST_PATHS: ${{ inputs.tests }}
+        TARGET: ${{ inputs.target }}
+        TESTS_ARGS: ${{ inputs.tests-args }}
+        TESTS_SARIF_FILE: ${{ inputs.tests-sarif-file }}
+        BASE_REF: ${{ inputs.base-ref }}
+        MIN_MKS: ${{ inputs.min-mks }}
       run: |
+        case "$MODE" in
+          audit | audit-tests | both) ;;
+          *)
+            echo "::error::the 'mode' input must be audit, audit-tests or both, not '$MODE'"
+            exit 2
+            ;;
+        esac
         read -r -d '' -a paths <<< "$AUDIT_PATHS" || true
         read -r -d '' -a extra <<< "$AUDIT_ARGS" || true
-        if [ "${#paths[@]}" -eq 0 ]; then
+        read -r -d '' -a tests <<< "$TEST_PATHS" || true
+        read -r -d '' -a tests_extra <<< "$TESTS_ARGS" || true
+        if [ "$MODE" != audit-tests ] && [ "${#paths[@]}" -eq 0 ]; then
           echo "::error::the 'paths' input names no file or directory"
           exit 2
         fi
-        status=0
-        "$CUSTODES" audit "${paths[@]}" "${extra[@]}" --format sarif --output "$SARIF_FILE" || status=$?
-        echo "exit_code=$status" >> "$GITHUB_OUTPUT"
-        if [ -f "$SARIF_FILE" ]; then
-          echo "sarif_written=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "sarif_written=false" >> "$GITHUB_OUTPUT"
+        if [ "$MODE" != audit ] && [ "${#tests[@]}" -eq 0 ]; then
+          echo "::error::the 'tests' input names no file or directory"
+          exit 2
         fi
+        common=()
+        if [ -n "$BASE_REF" ]; then common+=(--base "$BASE_REF"); fi
+        if [ -n "$MIN_MKS" ]; then common+=(--min-mks "$MIN_MKS"); fi
+        overall=0
+        if [ "$MODE" != audit-tests ]; then
+          status=0
+          "$CUSTODES" audit "${paths[@]}" "${common[@]}" "${extra[@]}" --format sarif --output "$SARIF_FILE" || status=$?
+          echo "audit_exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ -f "$SARIF_FILE" ]; then
+            echo "sarif_written=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sarif_written=false" >> "$GITHUB_OUTPUT"
+          fi
+          overall=$status
+        fi
+        if [ "$MODE" != audit ]; then
+          target=()
+          if [ -n "$TARGET" ]; then target+=(--target "$TARGET"); fi
+          status=0
+          "$CUSTODES" audit-tests "${tests[@]}" "${target[@]}" "${common[@]}" "${tests_extra[@]}" --format sarif --output "$TESTS_SARIF_FILE" || status=$?
+          echo "tests_exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ -f "$TESTS_SARIF_FILE" ]; then
+            echo "tests_sarif_written=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tests_sarif_written=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$status" -gt "$overall" ]; then overall=$status; fi
+        fi
+        echo "exit_code=$overall" >> "$GITHUB_OUTPUT"
 
     - name: Upload the SARIF report to code scanning
       if: inputs.upload-sarif == 'true' && steps.audit.outputs.sarif_written == 'true'
@@ -121,12 +219,19 @@ runs:
         sarif_file: ${{ inputs.sarif-file }}
         category: ${{ inputs.category }}
 
+    - name: Upload the audit-tests SARIF report to code scanning
+      if: inputs.upload-sarif == 'true' && steps.audit.outputs.tests_sarif_written == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ inputs.tests-sarif-file }}
+        category: ${{ inputs.category }}-tests
+
     - name: Fail if the audit failed
       shell: bash
       env:
         EXIT_CODE: ${{ steps.audit.outputs.exit_code }}
       run: |
         if [ "$EXIT_CODE" != "0" ]; then
-          echo "::error::Custodes exited with code $EXIT_CODE (1: the CI gate failed, 2: nothing could be loaded or an internal error); see the audit step's log and the SARIF report."
+          echo "::error::Custodes exited with code $EXIT_CODE (1: the CI gate failed, 2: nothing could be loaded or an internal error); see the Run Custodes step's log and the SARIF reports."
           exit "${EXIT_CODE:-2}"
         fi

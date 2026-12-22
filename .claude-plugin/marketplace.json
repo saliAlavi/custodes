@@ -5,15 +5,21 @@
     "email": "sa.alavi.b@gmail.com"
   },
   "metadata": {
-    "description": "Custodes, the verifier for the verifier: Z3-backed checks that specifications are not vacuous, weak or drifting from intent."
+    "description": "Custodes checks that tests and specifications can catch bugs: tests that cannot fail, bugs that tests let through, and vacuous, weak or drifting contracts, with Z3 and mutation testing, offline."
   },
   "plugins": [
     {
       "name": "custodes",
       "source": "./plugins/custodes",
-      "description": "Audit @requires/@ensures contracts with the Custodes MCP server: vacuity, mutation kill score, equivalence and implementation checks.",
+      "description": "Audit Python test suites and @requires/@ensures contracts with the Custodes MCP server: tests that cannot fail, surviving mutants, vacuity, equivalence and implementation checks.",
       "category": "development",
-      "tags": ["formal-verification", "specifications", "z3", "testing"]
+      "tags": [
+        "testing",
+        "mutation-testing",
+        "formal-verification",
+        "specifications",
+        "z3"
+      ]
     }
   ]
 }

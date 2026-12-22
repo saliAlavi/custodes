@@ -197,7 +197,14 @@ import z3
 from pydantic import JsonValue
 
 from custodes.adapters.python_adapter import implementation_from_source
-from custodes.bench.schema import PostRelation, RewardBreakdown
+from custodes.bench.failure_modes import GATE_UNDECIDED_PREFIX as _UNDECIDED
+from custodes.bench.failure_modes import spec_failure_modes
+from custodes.bench.schema import (
+    MAX_MUTANT_EXAMPLES,
+    MutantExample,
+    PostRelation,
+    RewardBreakdown,
+)
 from custodes.config import DEFAULT_CONFIG, AuditConfig
 from custodes.engines.equivalence import check_equivalence, check_implication
 from custodes.engines.mutation import audit_mutations
@@ -277,13 +284,16 @@ __all__ = [
     "WEIGHT_POST",
     "WEIGHT_POST_PARTIAL",
     "WEIGHT_PRE",
+    "ScoredSpec",
     "candidate_size_problem",
     "compute_rlvr_reward",
     "distinct_clauses",
     "effective_spec",
     "reference_implementation",
     "rejected_reward",
+    "score_spec",
     "signature_problem",
+    "surviving_examples",
 ]
 
 WEIGHT_IMPL = Fraction(1, 5)
@@ -303,8 +313,8 @@ GATE_UNSUPPORTED_SPEC = "UNSUPPORTED_SPEC"
 """``gate_failure`` of a candidate the encoder cannot represent."""
 GATE_SPEC_PARSE_ERROR = "SPEC_PARSE_ERROR"
 """``gate_failure`` of a candidate whose clauses do not parse (used by the runner)."""
-GATE_UNDECIDED_PREFIX = "UNDECIDED_GATE_CHECK"
-"""Prefix of ``gate_failure`` when a hard-gate check ended ``UNKNOWN``."""
+GATE_UNDECIDED_PREFIX = _UNDECIDED
+"""Prefix of ``gate_failure`` when a hard-gate check ended ``UNKNOWN`` (``UNDECIDED_GATE_CHECK``)."""
 GATE_GENERATION_ERROR = "GENERATION_ERROR"
 """``gate_failure`` of a generated sample the LLM could not turn into a spec (``bench --model``;
 also the ``CandidateSpec.rejection_reason`` code of ``custodes disambiguate``)."""
@@ -373,32 +383,75 @@ def compute_rlvr_reward(
         >>> reward.total_reward, reward.gate_failure
         (0.0, 'VACUOUS_PRECONDITION')
     """
+    return score_spec(candidate, gold, impl_source, config=config, executor=executor).reward
+
+
+@dataclass(frozen=True)
+class ScoredSpec:
+    """A spec's RLVR reward and the wrong implementations it accepts.
+
+    Attributes:
+        reward: As :func:`compute_rlvr_reward` returns it.
+        surviving_mutants: Up to :data:`~custodes.bench.schema.MAX_MUTANT_EXAMPLES`
+            surviving mutants of the reference implementation under the spec (empty when
+            the validity gate rejected it, or none survived).
+        failure_modes: Why the spec does not do its job
+            (:func:`~custodes.bench.failure_modes.spec_failure_modes`); empty when it does.
+    """
+
+    reward: RewardBreakdown
+    surviving_mutants: tuple[MutantExample, ...] = ()
+    failure_modes: tuple[str, ...] = ()
+
+
+def _rejected(reward: RewardBreakdown) -> ScoredSpec:
+    """A spec the validity gate rejected: its gate failure is its one failure mode."""
+    return ScoredSpec(reward, (), spec_failure_modes(reward, min_mks=1.0))
+
+
+def score_spec(
+    candidate: SpecIR,
+    gold: SpecIR,
+    impl_source: str,
+    *,
+    config: AuditConfig | None = None,
+    executor: FunctionExecutor | None = None,
+) -> ScoredSpec:
+    """:func:`compute_rlvr_reward`, with the surviving mutants that explain a low MKS.
+
+    The benchmark report (``custodes bench --report-md``) shows them.  Arguments and
+    errors are those of :func:`compute_rlvr_reward`.
+    """
     config = config if config is not None else DEFAULT_CONFIG
     implementation = reference_implementation(impl_source, gold)
     problem = signature_problem(candidate, gold)
     if problem is not None:
-        return rejected_reward(
-            GATE_SIGNATURE_MISMATCH,
-            f"The candidate's signature is incompatible with the gold spec's: {problem}.",
+        return _rejected(
+            rejected_reward(
+                GATE_SIGNATURE_MISMATCH,
+                f"The candidate's signature is incompatible with the gold spec's: {problem}.",
+            )
         )
     try:
         vacuity = audit_vacuity(candidate, config)
     except (UnsupportedExpressionError, SpecParseError) as exc:
-        return rejected_reward(
-            GATE_UNSUPPORTED_SPEC, f"Engine 1 cannot analyse the candidate: {exc}"
+        return _rejected(
+            rejected_reward(GATE_UNSUPPORTED_SPEC, f"Engine 1 cannot analyse the candidate: {exc}")
         )
     gate = vacuity.gate_failure
     if gate is not None:
         message = next(f.message for f in vacuity.findings if f.kind is gate)
-        return rejected_reward(gate.value, f"Validity gate: {gate.value}: {message}")
+        return _rejected(rejected_reward(gate.value, f"Validity gate: {gate.value}: {message}"))
     if vacuity.gate_undecided:
         checks = ", ".join(vacuity.gate_undecided)
-        return rejected_reward(
-            f"{GATE_UNDECIDED_PREFIX}: {checks}",
-            f"Validity gate: Z3 could not decide the hard-gate "
-            f"{agree(len(vacuity.gate_undecided), 'check', 'checks')} {checks} within "
-            f"{config.timeout_ms} ms; an undecided check is not a pass (ADR 0009), so the "
-            "candidate scores 0.0.",
+        return _rejected(
+            rejected_reward(
+                f"{GATE_UNDECIDED_PREFIX}: {checks}",
+                f"Validity gate: Z3 could not decide the hard-gate "
+                f"{agree(len(vacuity.gate_undecided), 'check', 'checks')} {checks} within "
+                f"{config.timeout_ms} ms; an undecided check is not a pass (ADR 0009), so the "
+                "candidate scores 0.0.",
+            )
         )
 
     executor = executor if executor is not None else SubprocessExecutor(config)
@@ -459,7 +512,7 @@ def compute_rlvr_reward(
         + (WEIGHT_PRE if pre_equivalent else Fraction(0))
         + post_term
     )
-    return RewardBreakdown(
+    reward = RewardBreakdown(
         validity_gate_passed=True,
         impl_consistency=float(impl_term),
         mks=mutation.mks,
@@ -470,6 +523,28 @@ def compute_rlvr_reward(
         total_reward=float(total),
         notes=notes,
     )
+    return ScoredSpec(
+        reward,
+        surviving_examples(mutation),
+        spec_failure_modes(
+            reward, min_mks=config.min_mks, verification=verification, mutation=mutation
+        ),
+    )
+
+
+def surviving_examples(report: MutationReport) -> tuple[MutantExample, ...]:
+    """The first :data:`~custodes.bench.schema.MAX_MUTANT_EXAMPLES` survivors of ``report``."""
+    return tuple(
+        MutantExample(
+            mutant_id=mutant.mutant_id,
+            line=mutant.line,
+            original=mutant.original,
+            mutated=mutant.mutated,
+            witness=mutant.witness,
+        )
+        for mutant in report.mutants
+        if mutant.status is MutantStatus.SURVIVED
+    )[:MAX_MUTANT_EXAMPLES]
 
 
 def distinct_clauses(clauses: Iterable[str]) -> list[str]:

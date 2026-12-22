@@ -31,7 +31,7 @@ import sys
 import textwrap
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 from urllib.parse import unquote, urlparse
 
@@ -69,6 +69,7 @@ from custodes.reporting.sarif import (
     SARIF_SCHEMA_URI,
     SRCROOT_BASE_ID,
     TEST_RULE_TAGS,
+    _file_uri,
     home_page,
     information_uri,
     to_sarif,
@@ -1333,3 +1334,18 @@ def test_module_doctests() -> None:
     outcome = doctest.testmod(sarif_module)
     assert outcome.attempted > 0
     assert outcome.failed == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        (PureWindowsPath("C:/work/a b.py"), "file:///C:/work/a%20b.py"),  # as_uri() itself
+        (PureWindowsPath("C:/work/caf\udce9.py"), "file:///C:/work/caf%E9.py"),
+        (PureWindowsPath("//server/share/x\udce9.py"), "file://server/share/x%E9.py"),
+        (PurePosixPath("/work/x\ud800.py"), "file:///work/x%5Cud800.py"),
+    ],
+)
+def test_file_uris_of_windows_and_posix_paths_are_valid_even_for_unencodable_names(
+    path: PurePath, uri: str
+) -> None:
+    assert _file_uri(path) == uri

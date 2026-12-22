@@ -39,26 +39,33 @@ Read this before you run Custodes on code you did not write.
 - **`custodes audit-tests --target` runs your test suite.** It runs pytest on your test files,
   once on the original code and once per mutant, with `conftest.py` files, fixtures and plugins
   as pytest would load them. Each run is a separate process with a time limit, an address-space
-  limit and a CPU limit, and processes it leaves behind are killed (Linux, best effort), but it
+  limit and a CPU limit (Linux; macOS has the CPU limit only and Windows neither, see
+  [reference 8.1](docs/REFERENCE.md#81-sandbox-modes-by-platform)), and processes it leaves
+  behind are killed (best effort), but it
   has your user's permissions, your environment variables, and full filesystem and network
-  access, exactly as when you run `pytest` yourself.
+  access, exactly as when you run `pytest` yourself. The MCP tool `audit_tests` with a `target`
+  does the same for the project its client names.
 - **The sandbox is not a security boundary.** The worker has a per-call timeout, an overall
-  wall-clock limit, address-space and CPU limits and no core dumps. On Linux, processes it leaves
-  behind are killed (best effort). It has **no filesystem or network isolation** (see
+  wall-clock limit, address-space and CPU limits where the platform has them, and no core dumps.
+  Processes it leaves behind are killed (best effort): its process group, on Linux also the
+  processes that left it, on Windows its job object. It has **no filesystem or network isolation** (see
   [ADR 0005](docs/adr/0005-sandboxed-execution.md)). The audited code runs with your user's
   permissions.
 
 So audit only code you would also run in your own test suite. To audit untrusted code, such as
 code from an untrusted pull request or from a model you do not control, run Custodes inside a
 container or virtual machine with no secrets and no network. The MCP server runs whatever source
-its client sends. Connect it only to agents you trust with your shell.
+its client sends, and `audit_tests` runs the tests of whatever project path its client names.
+Connect it only to agents you trust with your shell.
 
 These are vulnerabilities, and worth a private report:
 
 - A way to make Custodes execute code while only *loading* a spec: `custodes diff`, or
   `custodes audit` on an SMT-LIB2 file.
 - An escape from the sandbox's resource limits, or a sandbox process that survives the run on
-  Linux (the same applies to the test runs of `custodes audit-tests --target`).
+  Linux, or on Windows when the run had a job object (the same applies to the test runs of
+  `custodes audit-tests --target`).
+- A report that names a sandbox mode with a protection the run did not have.
 - A way to make `custodes audit-tests` run any code without `--target`, or to make it modify the
   files under `--target`.
 - A verdict that passes the CI gate for a spec Custodes has in fact not checked, for example an

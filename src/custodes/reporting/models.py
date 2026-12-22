@@ -12,7 +12,10 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+
+from custodes.ir.module_scope import ContractLibrary
+from custodes.runtime.capabilities import ProcessCleanup, SandboxCapabilities, SandboxMode
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -633,6 +636,91 @@ class DisambiguationReport(_Model):
 # ---------------------------------------------------------------------------
 
 
+class SandboxReport(_Model):
+    """How the code Custodes ran for a report was isolated (ADR 0024).
+
+    A report has one only if it ran code (an implementation, mutants or a test suite);
+    static checks run nothing, and their reports are the same on every platform.
+
+    Attributes:
+        mode: The sandbox mode: ``linux-rlimit`` (Linux), ``posix-basic`` (macOS and other
+            POSIX systems) or ``subprocess-timeout`` (Windows), or a weaker one requested
+            with ``--sandbox-mode``.
+        memory_limit: The address-space limit (``exec_memory_mb``) applied.
+        cpu_limit: The CPU-time limit applied.
+        process_cleanup: How the processes that the code started were ended:
+            ``process-group-and-token-scan``, ``process-group``, ``job-object`` (Windows)
+            or ``taskkill`` (Windows, where no job object could be made).
+        warnings: What this mode does not protect against that ``linux-rlimit`` does, one
+            sentence each; empty in ``linux-rlimit`` mode.
+    """
+
+    mode: SandboxMode
+    memory_limit: bool
+    cpu_limit: bool
+    process_cleanup: ProcessCleanup
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ChangeReport(_Model):
+    """Which files an incremental run (``--changed-only``, ``--base``) audited (ADR 0025).
+
+    Attributes:
+        base: The ref compared with (``HEAD`` for ``--changed-only``).
+        merge_base: The full id of the commit compared with.
+        audited: The changed files that were audited, spelled as in the report.
+        skipped: How many files the run would have audited that did not change.
+        no_targets: ``NO_TARGETS``: no changed file was among them (``audited`` is empty).
+            The verdict then reads ``NO_TARGETS``, not ``PASSED``; the gate is not failed.
+    """
+
+    base: str
+    merge_base: str
+    audited: list[str] = Field(default_factory=list)
+    skipped: int = Field(default=0, ge=0)
+    no_targets: bool = True
+
+    @model_validator(mode="after")
+    def _no_targets_matches_audited(self) -> ChangeReport:
+        if self.no_targets != (not self.audited):
+            raise ValueError("no_targets must be true exactly when no file was audited")
+        return self
+
+    @classmethod
+    def of(cls, base: str, merge_base: str, audited: list[str], skipped: int) -> ChangeReport:
+        """The report of an incremental run that audited ``audited`` and skipped ``skipped``."""
+        return cls(
+            base=base,
+            merge_base=merge_base,
+            audited=audited,
+            skipped=skipped,
+            no_targets=not audited,
+        )
+
+    @property
+    def summary(self) -> str:
+        """``N changed files audited, M unchanged skipped (compared with BASE at abc1234)``."""
+        audited = len(self.audited)
+        noun = "file" if audited == 1 else "files"
+        return (
+            f"{audited} changed {noun} audited, {self.skipped} unchanged skipped "
+            f"(compared with {self.base} at {self.merge_base[:12]})"
+        )
+
+
+def sandbox_report(capabilities: SandboxCapabilities | None) -> SandboxReport | None:
+    """The report section for code run with ``capabilities`` (``None``: nothing ran)."""
+    if capabilities is None:
+        return None
+    return SandboxReport(
+        mode=capabilities.mode,
+        memory_limit=capabilities.memory_limit,
+        cpu_limit=capabilities.cpu_limit,
+        process_cleanup=capabilities.process_cleanup,
+        warnings=list(capabilities.warnings),
+    )
+
+
 class FunctionAudit(_Model):
     """Everything Custodes found about one function."""
 
@@ -663,6 +751,14 @@ class AuditReport(_Model):
     that are not UTF-8 can hold one); JSON writers should use
     ``model_dump(mode="json")`` and :func:`json.dumps` (with ASCII escapes as the
     fallback), and show an ``int`` too long to print with :func:`value_repr`.
+
+    :attr:`sandbox` says how the implementations and mutants that ran were isolated
+    (``None`` when no code ran: SMT-LIB2 input, or specs without a body to run).
+    :attr:`changes` says, in an incremental run (``--changed-only``, ``--base``), which
+    changed files were audited and how many unchanged ones were skipped.
+    :attr:`unread_contracts` counts, per contract library that was not enabled
+    (``--libraries``, ADR 0026), the functions whose only contracts come from it and
+    were therefore not audited.
     """
 
     tool: str = "custodes"
@@ -671,6 +767,9 @@ class AuditReport(_Model):
     functions: list[FunctionAudit] = Field(default_factory=list)
     errors: list[Finding] = Field(default_factory=list)
     min_mks: float = 0.85
+    sandbox: SandboxReport | None = None
+    changes: ChangeReport | None = None
+    unread_contracts: dict[ContractLibrary, int] = Field(default_factory=dict)
 
     @property
     def all_findings(self) -> list[Finding]:
@@ -890,6 +989,10 @@ class AuditTestsReport(_Model):
         mutation: The mutation-testing part.
         min_mks: The minimum kill score.
         fail_on: The least serious severity that fails the gate (``CRITICAL`` always does).
+        sandbox: How the test runs of mutation testing were isolated (``None`` if no test
+            ran, or the runner does not say).
+        changes: In an incremental run (``--changed-only``, ``--base``), which changed test
+            and target files were audited (``None`` otherwise).
     """
 
     tool: str = "custodes"
@@ -903,6 +1006,8 @@ class AuditTestsReport(_Model):
     mutation: MutationTesting = Field(default_factory=MutationTesting)
     min_mks: float = 0.85
     fail_on: Severity = DEFAULT_FAIL_ON
+    sandbox: SandboxReport | None = None
+    changes: ChangeReport | None = None
 
     @property
     def all_findings(self) -> list[Finding]:
