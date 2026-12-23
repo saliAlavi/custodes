@@ -54,11 +54,11 @@
 | F-044 | Test suite portable to the C locale (GitHub's runners): the reward test that relied on a 64 MB limit stopping the worker is split | done | tests/interpreter_footprint.py, tests/test_reward_unit.py, tests/test_sandbox.py | tests/test_reward_unit.py, tests/test_sandbox.py | 2026-12-20 |
 | F-045 | `custodes audit-tests`: static checks of test suites and mutation testing of the functions they import (expansion spec v0.2, milestone 1) | done | testaudit/, runtime/{pytest_runner,pytest_bootstrap,processes}.py, runtime/base.py, engines/mutants.py, reporting/, cli.py, api.py | tests/test_audit_tests_{static,mutation,cli}.py, tests/test_{sarif,terminal,manual}.py | 2026-12-20 |
 | F-046 | License changed back to Apache-2.0, with a NOTICE file (replaces F-042's MITNC-1.0) | done | LICENSE, NOTICE, pyproject.toml, CITATION.cff, plugins/custodes/.claude-plugin/plugin.json, README.md | tests/test_packaging.py | 2026-12-20 |
-| F-047 | Linux, macOS and Windows: sandbox modes (`linux-rlimit`, `posix-basic`, `subprocess-timeout`) reported in every report that ran code (expansion spec v0.2, milestone 2) | in-progress | runtime/{capabilities,windows_job,processes,worker,sandbox,pytest_runner,pytest_bootstrap}.py, reporting/, config.py, cli.py, mcp_server.py, .github/workflows/ci.yml | tests/test_sandbox_modes.py, tests/test_sandbox.py, tests/test_sarif.py | 2026-12-22 |
+| F-047 | Linux, macOS and Windows: sandbox modes (`linux-rlimit`, `posix-basic`, `subprocess-timeout`) reported in every report that ran code (expansion spec v0.2, milestone 2) | done | runtime/{capabilities,windows_job,processes,worker,sandbox,pytest_runner,pytest_bootstrap}.py, reporting/, config.py, cli.py, mcp_server.py, .github/workflows/ci.yml | tests/test_sandbox_modes.py, tests/test_sandbox.py, tests/test_sarif.py | 2026-12-22 |
 | F-048 | Incremental runs: `--changed-only` / `--base REF` on `audit` and `audit-tests`, `NO_TARGETS`, and the action's `mode`, `base-ref`, `min-mks` inputs (expansion spec v0.2, milestone 3) | in-progress | changes.py, api.py, testaudit/suite.py, reporting/, cli.py, action.yml | tests/test_changes.py, tests/test_github_action.py | 2026-12-22 |
 | F-049 | icontract and deal contracts read as clauses with `--libraries` (expansion spec v0.2, milestone 4) | done | adapters/{library_contracts,python_adapter,base,smtlib_adapter}.py, ir/{module_scope,schema,z3_encoder}.py, engines/mutation.py, config.py, api.py, reporting/, cli.py | tests/test_library_contracts.py, tests/fixtures/libraries/ | 2026-12-22 |
-| F-050 | Benchmark report (`bench --report-md`), failure modes, test-suite tasks and the offline regression corpus; the MCP tool `audit_tests`; the plugin's `audit-tests` skill; documents that open with the test audit (expansion spec v0.2, milestone 5) | in-progress | bench/{failure_modes,schema,reward,runner}.py, bench/datasets/regression.jsonl, reporting/{markdown,terminal}.py, mcp_server.py, mcp_test_audit.py, cli.py, errors.py, plugins/custodes/, .github/workflows/ci.yml | tests/test_bench_report.py, tests/test_mcp_audit_tests.py, tests/test_mcp_server.py, tests/test_packaging.py | 2026-12-22 |
-| F-051 | The same results on Windows: expression depth 32 on every platform (pydantic-core's Windows serialiser limit), host-independent SARIF file URIs, and the portable tests fixed for Windows | in-progress | ir/parser.py, reporting/sarif.py | tests/test_parser.py, tests/test_sarif.py, tests/test_python_adapter.py, tests/test_sandbox_modes.py | 2026-12-22 |
+| F-050 | Benchmark report (`bench --report-md`), failure modes, test-suite tasks and the offline regression corpus; the MCP tool `audit_tests`; the plugin's `audit-tests` skill; documents that open with the test audit (expansion spec v0.2, milestone 5) | done | bench/{failure_modes,schema,reward,runner}.py, bench/datasets/regression.jsonl, reporting/{markdown,terminal}.py, mcp_server.py, mcp_test_audit.py, cli.py, errors.py, plugins/custodes/, .github/workflows/ci.yml | tests/test_bench_report.py, tests/test_mcp_audit_tests.py, tests/test_mcp_server.py, tests/test_packaging.py | 2026-12-22 |
+| F-051 | The same results on Windows: expression depth 32 on every platform (pydantic-core's Windows serialiser limit), host-independent SARIF file URIs, and the portable tests fixed for Windows | done | ir/parser.py, reporting/sarif.py | tests/test_parser.py, tests/test_sarif.py, tests/test_python_adapter.py, tests/test_sandbox_modes.py | 2026-12-22 |
 | F-052 | Documentation by situation: a short README and manual, a guide for AI agents, a tested index of examples, and a CI workflow for tests that works | in-progress | README.md, docs/MANUAL.md, docs/AI_AGENTS.md, docs/examples/README.md | tests/test_manual.py, tests/test_packaging.py, tests/test_cli_and_sarif.py | 2026-12-23 |
 
 ## Entries
@@ -1220,7 +1220,7 @@
   - Commit d9922a0 carries Apache-2.0, and commits d253c05 to 94ebdec carry MITNC-1.0.
   - Nothing here is legal advice.
 
-### F-047 Linux, macOS and Windows: sandbox modes  (status: in-progress)
+### F-047 Linux, macOS and Windows: sandbox modes  (status: done)
 - What: Custodes imports and runs its static checks on every platform. Code it runs
   (implementations, mutants, test suites) is isolated as well as the platform allows, and
   every report that ran code says how, and what that mode does not protect against.
@@ -1276,10 +1276,8 @@
     is clean.
 - Decisions: ADR 0024.
 - Known limits / follow-up:
-  - The `portable` CI job (macOS, Windows) has not run yet; it runs when the change is pushed.
-    Until then the Windows job-object code (`windows_job.py`, 0% covered on Linux) and the
-    macOS behaviour are verified only by type checks and by forcing the weaker modes on
-    Linux.
+  - The `portable` CI job passes on macOS and Windows, on Python 3.11 and 3.14 (commit
+    `c889192`, 2026-12-23). It covers the portable tests, not the full suite.
   - No memory limit on macOS or Windows. A job-object memory limit was left out because it
     counts committed memory, not address space.
   - A process could start a child between `CreateProcess` and the job assignment; that gap is
@@ -1407,7 +1405,7 @@
     (F-050): `audit_python_spec` takes `libraries`; `diff_python_specs`, `verify_python_impl`
     and `score_spec_rlvr` do not.
 
-### F-050 Benchmark report, test-suite tasks and the `audit_tests` tool  (status: in-progress)
+### F-050 Benchmark report, test-suite tasks and the `audit_tests` tool  (status: done)
 - What: a benchmark run can be kept as a Markdown report that comes out the same every time. It
   counts how each spec and test suite falls short (its *failure modes*), shows surviving
   mutants, and records what reproduces the run. A suite can now check test suites as well as
@@ -1475,8 +1473,7 @@
   mcp`, and in a fresh environment `custodes bench --suite regression --evaluate-traps
   --report-md` passes from it (gold 2/2, traps 6/6, test suites 5/5).
 - Decisions: ADR 0027.
-- Missing for `done`: the `regression` CI job has not run on GitHub (it runs on a push). Its
-  command has been run locally and from a built wheel.
+- CI: the `regression` job passes on GitHub (commit `c889192`, 2026-12-23).
 - Known limits / follow-up:
   - Test-suite tasks run one after another, not in the `--jobs` pool.
   - `--model` scores only spec tasks.
@@ -1485,7 +1482,7 @@
   - Until Custodes is on PyPI, the plugin's `uvx --from custodes==0.1.0` server cannot
     start; the documents give the GitHub command instead.
 
-### F-051 The same results on Windows  (status: in-progress)
+### F-051 The same results on Windows  (status: done)
 - What: Custodes gives the same results on Windows as on Linux. Before this change, two
   things differed:
   - A spec nested more than about 47 levels deep could not be serialised on Windows.
@@ -1536,9 +1533,10 @@
   lower that count before an exiting process has closed its files. `Job.terminate` now keeps a
   handle to each process of the job, and `wait_until_empty` waits for those first. A process
   handle is signalled only once the process's own handles are closed. This has been
-  type-checked for Windows, but **not run there**.
-- Missing for `done`: a green `portable` job on Windows. The limits come from pydantic-core's
-  source (255, and 99 on Windows) and from the pattern of the Windows failures.
+  type-checked for Windows, and CI then passed there (below).
+- CI: the `portable` job passes on Windows on Python 3.11 and 3.14 (commit `c889192`,
+  2026-12-23). The failure had been intermittent, so if WinError 32 on `output.log` comes back,
+  start here. The limits come from pydantic-core's source (255, and 99 on Windows).
 
 ### F-052 Documentation by situation, ready for the first release  (status: in-progress)
 - What: the README, the manual and the examples start from the reader's situation ("my tests
