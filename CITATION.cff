@@ -3,22 +3,30 @@ message: "If you use Custodes in your work, please cite it using the metadata in
 type: software
 title: "Custodes: the verifier for the verifier"
 abstract: >-
-  Custodes is a deterministic specification and intent-faithfulness verifier. Given
-  Python functions with requires/ensures contracts, or SMT-LIB2 assertions, it uses the
-  Z3 SMT solver and sandboxed execution to find vacuous or tautological specifications,
-  measure how many mutated implementations a specification still accepts, prove two
-  specifications equivalent or produce an input on which they disagree, and verify an
-  implementation against its own specification. It ships a CLI with SARIF output, an
-  MCP server for coding agents, and a verifiable reward and benchmark for RLVR research.
+  Custodes checks that tests and specifications can catch bugs. For a pytest or unittest
+  suite, it finds tests with no assertion, assertions that always hold, swallowed failures
+  and over-mocked tests, and runs the suite against mutated versions of the code to show,
+  as diffs, the bugs the tests would let through. For Python functions with
+  requires/ensures contracts (its own, icontract or deal) and for SMT-LIB2 assertions, it
+  uses the Z3 SMT solver and sandboxed execution to find vacuous or tautological
+  specifications, measure how many mutated implementations a specification still accepts,
+  prove two specifications equivalent or produce an input on which they disagree, and
+  verify an implementation against its own specification. Every verdict is deterministic,
+  and an undecided check never passes. It ships a CLI with SARIF output, a GitHub Action,
+  an MCP server and Claude Code plugin for coding agents, and a verifiable reward and
+  benchmark for RLVR research.
 authors:
   - family-names: Alavi
     given-names: Ali
     email: sa.alavi.b@gmail.com
 version: 0.1.0
+date-released: "2026-12-23"
 license: Apache-2.0
 repository-code: "https://github.com/saliAlavi/custodes"
 url: "https://github.com/saliAlavi/custodes"
 keywords:
+  - testing
+  - test quality
   - formal verification
   - specifications
   - design by contract

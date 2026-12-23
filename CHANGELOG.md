@@ -4,10 +4,9 @@ All notable changes to Custodes are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-23
 
-The first version. Until it is published on PyPI (`pip install custodes`), install it with
-`pip install git+https://github.com/saliAlavi/custodes`. It was developed under the working name SpecAudit
+The first version: `pip install custodes`. It was developed under the working name SpecAudit
 and renamed before its first release (ADR 0018). The distribution, the import package and the
 command are all `custodes`. The environment variables are `CUSTODES_RUNTIME_CHECK` and the
 like, and the base exception is `custodes.errors.CustodesError`.
@@ -279,9 +278,8 @@ like, and the base exception is `custodes.errors.CustodesError`.
   the reason in the report.
 - **Type information:** the package ships a `py.typed` marker (PEP 561), so type checkers use
   Custodes' annotations when you call its Python API.
-- **Packaging:** the package is built for PyPI as `custodes`, under the Apache License 2.0
-  (ADR 0023). It is not published yet; the documents say how to install it from GitHub until it
-  is. The version is declared once (`custodes.__version__`). The repository also has a
+- **Packaging:** the package is published on PyPI as `custodes` under the Apache License 2.0
+  (ADR 0023). The version is declared once (`custodes.__version__`). The repository also has a
   citation file (`CITATION.cff`), a security policy, contribution guidelines, a code of conduct,
   CI on Python 3.11 to 3.15, and a release workflow that publishes to PyPI with trusted
   publishing.

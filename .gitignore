@@ -26,7 +26,7 @@ htmlcov/
 # Custodes reports written by `custodes audit --format sarif --output ...`
 *.sarif
 !tests/fixtures/*.sarif
-# Benchmark reports that the documented commands write (README, docs/MANUAL.md 7.5)
+# Benchmark reports that the documented commands write (docs/REFERENCE.md)
 bench-report.md
 docs/examples/rlvr/benchmark-report.md
 

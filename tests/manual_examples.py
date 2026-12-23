@@ -1,7 +1,7 @@
 """Run the examples of a Markdown document and compare them with what the document shows.
 
 The manual promises that every output it shows came from running the command shown.  This
-module checks that promise; ``tests/test_manual.py`` runs it on ``docs/MANUAL.md``.  Run it on
+module checks that promise; ``tests/test_manual.py`` runs it on the user documents.  Run it on
 any Markdown file with ``uv run python tests/manual_examples.py FILE...``.
 
 Directives are HTML comments on their own line, just before a fenced block (GitHub does not
@@ -356,6 +356,57 @@ def check(paths: Sequence[Path]) -> Outcome:
                     else:
                         _check_file(fence, name, outcome)
     return outcome
+
+
+@dataclass(frozen=True)
+class IndexRow:
+    """A row of ``docs/examples/README.md``: a command, its folder, and a text it must show."""
+
+    folder: Path
+    command: str
+    text: str
+    line: int
+
+
+_INDEX_ROW = re.compile(r"\|[^|]*\| \[[^\]]*\]\(([^)]+)\) \| `([^`]+)` \| `([^`]+)` \|")
+
+
+def index_rows(path: Path) -> list[IndexRow]:
+    """The rows ``| situation | [folder](folder) | `command` | `text` |`` of ``path``."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [
+        IndexRow(path.parent / match[1], match[2], match[3], number)
+        for number, line in enumerate(lines, start=1)
+        if (match := _INDEX_ROW.fullmatch(line.strip()))
+    ]
+
+
+def check_row(row: IndexRow) -> list[str]:
+    """Run the command of ``row`` in its folder; what is wrong, if anything.
+
+    Line breaks count as spaces, because reports are wrapped to 80 columns.
+    """
+    if not row.folder.is_dir():
+        return [f"line {row.line}: no folder {row.folder}"]
+    try:
+        parsed = _command(row.command)
+    except ValueError as error:
+        return [f"line {row.line}: `{row.command}`: {error}"]
+    with tempfile.TemporaryDirectory(prefix="custodes-manual-") as home:
+        completed = subprocess.run(
+            parsed.argv,
+            cwd=row.folder,
+            env={**_environment(Path(home)), **parsed.assignments},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=COMMAND_TIMEOUT_S,
+            check=False,
+        )
+    if row.text in " ".join(completed.stdout.split()):
+        return []
+    return [f"line {row.line}: `{row.command}` does not show `{row.text}`:\n{completed.stdout}"]
 
 
 def main(arguments: Sequence[str]) -> int:

@@ -413,15 +413,7 @@ checks that only read code work the same on every platform. Code that Custodes r
 in the platform's [sandbox mode](#81-sandbox-modes-by-platform): `linux-rlimit` on Linux,
 `posix-basic` on macOS, `subprocess-timeout` on Windows.
 
-**Custodes is not on PyPI yet.** Until its first release is published, install it from GitHub;
-every command in this reference then works the same:
-
-```bash
-pip install git+https://github.com/saliAlavi/custodes
-uv tool install git+https://github.com/saliAlavi/custodes   # or: a stand-alone command
-```
-
-**From PyPI** (once published), into a virtual environment or as a stand-alone tool:
+**From PyPI**, into a virtual environment or as a stand-alone tool:
 
 ```bash
 pip install custodes              # core: works offline, no API key
@@ -789,7 +781,7 @@ aim for (see [section 5](#5-writing-good-contracts)).
 This tutorial takes about two minutes and needs pytest (`pip install pytest`). It runs in the
 three directories of [`docs/examples/test_audit`](examples/test_audit), and every output is the
 one the manual's checker compares
-([manual 7.6](MANUAL.md#76-check-that-your-tests-can-catch-bugs) has them in full).
+([section 2 of the manual](MANUAL.md#2-check-your-tests) is the short version).
 
 **Step 1: tests that cannot fail.** In `1_agent_tests`, three tests of `apply_discount` pass
 pytest. The static checks read them without running them:
@@ -1357,8 +1349,14 @@ found and the step stops with exit 2:
           paths: src/specs
           tests: tests
           target: src
+          tests-args: --python python   # the job's own Python, with your project and pytest
           base-ref: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
 ```
+
+The action installs Custodes in an environment of its own, **without pytest and without your
+project's packages**. To run your tests (`target`), install both in the job first
+(`actions/setup-python`, then `pip install -e . pytest`), and pass `tests-args: --python python`
+as above, so that the job's Python runs them. The static checks of the tests need neither.
 
 Its inputs:
 
@@ -1548,9 +1546,8 @@ stable across runs, so code scanning tracks the same alert over time. The run's
 - CI runners can be slow. A Z3 query that times out is `UNKNOWN`, and an undecided hard-gate
   check fails the gate. If that happens, raise `--timeout-ms`.
 - Exit code 2 means "nothing could be loaded" or an internal error, not "the specs are bad".
-- Neither the action nor the example workflow has run on GitHub yet. The action's audit step is
-  tested locally (`tests/test_github_action.py`), and the commit SHAs it pins were read from the
-  actions' release tags (ADR 0018).
+- The action and the example workflow run on GitHub on every push to the Custodes repository, on
+  its own examples. The action's script is also tested locally (`tests/test_github_action.py`).
 
 In other CI systems, use `custodes audit <paths> --format json --output custodes.json` and the
 exit code; the JSON has `passed` and `failure_reasons` at the top level.
@@ -1560,7 +1557,7 @@ exit code; the JSON has `passed` and `failure_reasons` at the top level.
 For the whole workflow with an agent, including project instructions for `CLAUDE.md`, a Claude
 Code hook that audits every edited file, and how to catch an agent that changes a contract
 instead of fixing the code, see
-[chapter 6 of the manual](MANUAL.md#6-custodes-with-ai-coding-agents).
+the [guide for AI agents](AI_AGENTS.md).
 
 **Situation.** An agent writes tests, or functions with contracts. You want it to check its own
 tests and contracts while it works, and to stop only when they would catch bugs.
@@ -1586,11 +1583,7 @@ In Claude Code:
 From a shell, the same is `claude plugin marketplace add saliAlavi/custodes` and then
 `claude plugin install custodes@custodes`. The plugin starts the server with
 `uvx --from custodes==0.1.0 custodes mcp`, so it needs [uv](https://docs.astral.sh/uv/) on your
-`PATH`. The first start downloads that version of Custodes from PyPI. **Until Custodes is on
-PyPI**, that download fails and the server does not start (the skills still load); register the
-server from GitHub instead, with
-`claude mcp add --transport stdio --scope user custodes -- uvx --from git+https://github.com/saliAlavi/custodes custodes mcp`.
-Its tools then appear to
+`PATH`. The first start downloads that version of Custodes from PyPI. Its tools then appear to
 the model as `mcp__plugin_custodes_custodes__audit_python_spec` and so on, and `/mcp` lists the
 server as `plugin:custodes:custodes`. The plugin's files are in
 [`plugins/custodes`](../plugins/custodes) in the Custodes repository. What has been tested:
@@ -1683,6 +1676,11 @@ source code as strings.
 | `diff_python_specs` | `source_a`, `source_b`, `fn_name` | Engine 3: `equivalent`, `status`, both query statuses and each disagreement with its witness. Nothing is executed. |
 | `verify_python_impl` | `source_code`, `fn_name` (optional) | Engine 4 only. It does **not** check the contract itself, so a vacuous contract verifies (see [1.1](#11-vacuous-specs)). For a proof, `cross_check_samples` gives the inputs the cross-check ran (0 when it could not run). |
 | `score_spec_rlvr` | `candidate_source`, `gold_source`, `fn_name` | The RLVR reward of [4.6](#46-rlvr-a-reward-for-spec-writing-models). |
+
+An unknown argument name or an argument of the wrong JSON type is rejected with a tool error, not
+ignored. The server answers one tool call at a time. When the client cancels a call
+(`notifications/cancelled`) or disconnects, the call's work stops: its sandbox worker is killed
+and its Z3 query is interrupted.
 
 **The loop and the stop rule.** The server tells the agent two workflows. For contracts:
 
@@ -3403,8 +3401,8 @@ decorators is skipped. It is counted in the report's `unread_contracts` (`{"deal
 terminal report and stderr name the option that reads it:
 `not audited: 1 function with deal contracts, which are read only with --libraries deal`. A
 function that also has Custodes clauses is a load error: auditing them alone would report a
-partial contract as complete. [Manual 7.7](MANUAL.md#77-contracts-written-with-icontract-or-deal)
-has a worked example.
+partial contract as complete. [`docs/examples/libraries`](examples/libraries)
+is a small example.
 
 ## 6. Reading a report
 
@@ -3743,7 +3741,7 @@ name to something else. Each test
 is named by its pytest node id, relative to the project root
 (`tests/test_cart.py::TestCart::test_add`). With `--target`, mutation testing follows: each function under `--target` that a test
 file imports and uses is changed one mutant at a time, and the test files that use it are run with
-pytest against each mutant. Walkthrough: [Manual 7.6](MANUAL.md#76-check-that-your-tests-can-catch-bugs).
+pytest against each mutant. Walkthrough: [section 2 of the manual](MANUAL.md#2-check-your-tests).
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -4483,8 +4481,10 @@ No. The sandbox is not a security boundary ([section 8](#8-limits-when-not-to-tr
 
 | Document | Contents |
 |---|---|
-| [`README.md`](../README.md) | Short overview, quickstart and reference. Its [Development](../README.md#development) section has the commands for working on Custodes itself (tests, type checks, lint). |
-| [`docs/MANUAL.md`](MANUAL.md) | The guide; start there. Why Custodes exists, a quick start, one section per problem it catches, comparing specs, Custodes with AI coding agents such as Claude Code ([chapter 6](MANUAL.md#6-custodes-with-ai-coding-agents): the plugin, `CLAUDE.md` rules, an audit hook, reviewing an agent's pull request, catching contract changes), CI, runtime checks, the Python API, SMT-LIB2, RLVR, reading a report, limits and common problems. Its files are in [`docs/examples/`](examples/). |
+| [`README.md`](../README.md) | What Custodes is for, in two minutes. Its [Development](../README.md#development) section has the commands for working on Custodes itself. |
+| [`docs/MANUAL.md`](MANUAL.md) | The guide; start there. One section for each situation: checking tests, pull requests, rules that hold for every input, and comparing two rules. |
+| [`docs/AI_AGENTS.md`](AI_AGENTS.md) | Custodes with Claude Code and other agents: rules for `CLAUDE.md`, an audit hook, the plugin, and reviewing an agent's work. |
+| [`docs/examples/`](examples/README.md) | Runnable examples, listed by situation. |
 | [`docs/USAGE.md`](USAGE.md) | Runtime checks, the Python API, scoring benchmark candidates, custom suites. |
 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | The engineering contract: layers, module APIs and the exact semantics of every query. |
 | [`docs/adr/`](adr/) | Decision records, including every deliberate deviation from `SPECS.md` (for example ADR 0009 for the CI gate, ADR 0012 for the reward, ADR 0013 for exit codes, ADR 0014 for the sampler, ADR 0015 for the MCP server, ADR 0018 for the name and the distribution). |

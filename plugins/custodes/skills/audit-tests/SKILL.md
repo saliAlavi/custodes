@@ -90,5 +90,5 @@ Work through `next_steps` in order.
 
 - [findings.md](../audit-specs/findings.md): every finding kind, what it means and what to do.
 - The manual's chapter on tests:
-  <https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md#76-check-that-your-tests-can-catch-bugs>
+  <https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md#2-check-your-tests>
 - Every option: <https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md#73-custodes-audit-tests-tests_path>

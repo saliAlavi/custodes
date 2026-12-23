@@ -1,7 +1,8 @@
 """The user documentation shows real output and links only to things that exist.
 
-``docs/MANUAL.md`` promises that every output it shows came from running the command shown;
-``tests/manual_examples.py`` runs its examples and compares.  The first tests here check that
+The README, the manual and the guide for AI agents promise that every output they show came
+from running the command shown; ``tests/manual_examples.py`` runs their examples and compares.
+Each row of ``docs/examples/README.md`` is run too.  The first tests here check that
 checker on small documents, so that it cannot pass a wrong example.  The link test resolves
 every relative link and ``#anchor`` of the user documents, and the links to this repository's
 files on GitHub, which the plugin uses.
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import custodes
-from manual_examples import REPO_ROOT, check, matches, normalise
+from manual_examples import REPO_ROOT, IndexRow, check, check_row, index_rows, matches, normalise
 
 BLOB = "https://github.com/saliAlavi/custodes/blob/main/"
 USER_DOCUMENTS = (
@@ -23,6 +24,9 @@ USER_DOCUMENTS = (
     "CONTRIBUTING.md",
     "SECURITY.md",
     "docs/MANUAL.md",
+    "docs/AI_AGENTS.md",
+    "docs/examples/README.md",
+    "examples/README.md",
     "docs/REFERENCE.md",
     "docs/USAGE.md",
     "plugins/custodes/README.md",
@@ -126,9 +130,46 @@ def test_timings_and_table_widths_are_masked() -> None:
     assert normalise("MKS 0.38 (3/8)") != normalise("MKS 0.88 (7/8)")
 
 
+EXAMPLE_INDEX = REPO_ROOT / "docs" / "examples" / "README.md"
+
+
+def test_the_index_checker_reports_a_missing_text_folder_and_command(tmp_path: Path) -> None:
+    (tmp_path / "here").mkdir()
+    rows = "| Situation | [here](here) | `{command}` | `{text}` |\n"
+
+    def failures(command: str, text: str) -> list[str]:
+        index = _document(tmp_path, rows.format(command=command, text=text))
+        (row,) = index_rows(index)
+        return check_row(row)
+
+    assert failures("custodes --version", f"custodes {custodes.__version__}") == []
+    (failure,) = failures("custodes --version", "custodes 9.9.9")
+    assert "does not show `custodes 9.9.9`" in failure
+    (failure,) = failures("ls", "x")
+    assert "only `custodes` and `python`" in failure
+    missing = _document(tmp_path, "| S | [gone](gone) | `custodes --version` | `custodes` |\n")
+    (failure,) = check_row(index_rows(missing)[0])
+    assert "no folder" in failure
+
+
+def test_every_table_row_of_the_example_index_is_checked() -> None:
+    lines = EXAMPLE_INDEX.read_text(encoding="utf-8").splitlines()
+    body = [x for x in lines if x.startswith("| ") and not x.startswith("| Situation |")]
+    assert len(index_rows(EXAMPLE_INDEX)) == len(body) > 20
+
+
 @pytest.mark.slow
-def test_every_example_in_the_manual_runs_as_shown() -> None:
-    outcome = check([REPO_ROOT / "docs" / "MANUAL.md"])
+@pytest.mark.parametrize(
+    "row", index_rows(EXAMPLE_INDEX), ids=lambda row: f"{row.folder.name}-line{row.line}"
+)
+def test_every_example_of_the_index_shows_what_it_says(row: IndexRow) -> None:
+    assert check_row(row) == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("document", ["README.md", "docs/MANUAL.md", "docs/AI_AGENTS.md"])
+def test_every_example_in_the_user_documents_runs_as_shown(document: str) -> None:
+    outcome = check([REPO_ROOT / document])
     assert outcome.failures == [], "\n\n".join(outcome.failures)
     assert outcome.commands > 0
 

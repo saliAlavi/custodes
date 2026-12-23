@@ -128,7 +128,7 @@ weak candidate scores 0.288.
 ## LLM candidates and custom suites
 
 `custodes bench --model NAME [--samples N]` needs the `[llm]` extra and credentials (see
-`disambiguate` in the README). For each task it generates `N` candidate specs (default 5) with the
+[reference 4.5](REFERENCE.md#45-disambiguate-an-english-requirement-with-an-llm)). For each task it generates `N` candidate specs (default 5) with the
 model. It then scores them and reports the mean reward per task and per domain. A task whose
 generation fails gets an error and a mean of 0.0. In that case the command exits 2 after printing
 the report, because the means are then not a valid measurement. LLM sampling is not

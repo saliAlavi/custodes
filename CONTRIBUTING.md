@@ -76,10 +76,14 @@ And the code standards:
 
 Update the documentation in the same pull request as the code:
 
-- the [README](README.md), the [manual](docs/MANUAL.md) and the [reference](docs/REFERENCE.md)
-  for anything a user sees. Every command the manual shows is run by `tests/test_manual.py`, so
-  its outputs must be pasted from a real run (`uv run python tests/manual_examples.py
-  docs/MANUAL.md` checks them; the docstring of `tests/manual_examples.py` gives the rules);
+- the [reference](docs/REFERENCE.md) for every option, finding, rule and limit;
+- the [README](README.md), the [manual](docs/MANUAL.md) and the
+  [guide for AI agents](docs/AI_AGENTS.md) for what most users need. Keep them short: start from a
+  situation, show one small example, and link to the reference for the rest. `tests/test_manual.py`
+  runs every command they show, so paste outputs from a real run (`uv run python
+  tests/manual_examples.py README.md docs/MANUAL.md docs/AI_AGENTS.md` checks them, and the
+  docstring of `tests/manual_examples.py` gives the rules);
+- the [examples](docs/examples/README.md), listed by situation. The same test runs each row;
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), the engineering contract, for module APIs and
   semantics;
 - [CHANGELOG.md](CHANGELOG.md), under the next version, for user-visible changes;
@@ -129,10 +133,3 @@ One-time setup before the first release:
   use a "pending publisher".
 - On GitHub, create the environment `pypi` (Settings > Environments), ideally with a required
   reviewer, and turn on private vulnerability reporting (Settings > Code security).
-- After the first release is on PyPI, remove the notes that say it is not, and the GitHub
-  install commands that stand in for it:
-  `git grep -n -i -e "on PyPI" -e "git+https://github.com/saliAlavi/custodes"` finds them. They
-  are in the README, the manual, the reference, the plugin's README and the CHANGELOG. The
-  commands around them already use the PyPI package. Then put the PyPI badges back at the top of the README:
-  `[![PyPI](https://img.shields.io/pypi/v/custodes)](https://pypi.org/project/custodes/)` and
-  `[![Python](https://img.shields.io/pypi/pyversions/custodes)](https://pypi.org/project/custodes/)`.

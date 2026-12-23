@@ -1,7 +1,7 @@
 [project]
 name = "custodes"
 dynamic = ["version", "readme"]
-description = "Checks that tests and specifications can catch bugs: finds tests that cannot fail, the bugs a test suite lets through, and vacuous or weak contracts, with Z3 and mutation testing."
+description = "Would your tests catch a bug? Custodes finds tests that cannot fail and shows the bugs your test suite lets through. It also checks contracts, with mutation testing and Z3."
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
@@ -29,6 +29,8 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",

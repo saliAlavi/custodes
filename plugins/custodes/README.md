@@ -26,14 +26,6 @@ The plugin provides:
 The MCP server starts with `uvx --from custodes==0.1.0 custodes mcp`, so you need
 [uv](https://docs.astral.sh/uv/) on your `PATH`. The first start downloads Custodes from PyPI.
 
-**Custodes is not on PyPI yet.** Until its first release is published, the plugin's server
-cannot start, but the skills work. Add the server from GitHub instead:
-
-```bash
-claude mcp add --transport stdio --scope user custodes -- \
-  uvx --from git+https://github.com/saliAlavi/custodes custodes mcp
-```
-
 In Claude Code:
 
 ```text
@@ -67,11 +59,10 @@ with an MKS of 1.0."
 
 ## Without the plugin
 
-The server works with any MCP client. Install Custodes (`pip install custodes`, or until it is on
-PyPI `pip install git+https://github.com/saliAlavi/custodes`) and register the stdio command
-`custodes mcp`, for example
+The server works with any MCP client. Install Custodes (`pip install custodes`) and
+register the stdio command `custodes mcp`, for example
 `claude mcp add --transport stdio custodes -- custodes mcp`.
-[Chapter 6 of the manual](https://github.com/saliAlavi/custodes/blob/main/docs/MANUAL.md#6-custodes-with-ai-coding-agents)
+The [guide for AI agents](https://github.com/saliAlavi/custodes/blob/main/docs/AI_AGENTS.md)
 shows the whole workflow with an agent (project instructions, a hook that audits every edit,
 reviewing an agent's changes), and
 [Reference 4.3](https://github.com/saliAlavi/custodes/blob/main/docs/REFERENCE.md#43-an-ai-coding-agent-loop-in-claude-code-mcp)

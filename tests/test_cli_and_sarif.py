@@ -1179,11 +1179,11 @@ def _yaml_block_after(document: str, lead: str) -> str:
     return text[start : text.index("\n```", start)]
 
 
-def test_the_documented_copies_of_the_example_workflow_match_it() -> None:
-    """The reference lists the workflow without its comments; the README quotes its core steps.
+def test_the_documented_copy_of_the_example_workflow_matches_it() -> None:
+    """The reference lists the workflow without its comments.
 
     A Dependabot update of an action changes only the workflow files, so this test
-    fails until both documents are updated in the same pull request.
+    fails until the document is updated in the same pull request.
     """
     workflow = _without_comment_lines(WORKFLOW.read_text(encoding="utf-8"))
     assert (
@@ -1193,8 +1193,18 @@ def test_the_documented_copies_of_the_example_workflow_match_it() -> None:
         )
         == workflow
     )
-    excerpt = _yaml_block_after("README.md", "and on every pull request. Its essential steps:")
-    assert excerpt in workflow
+
+
+@pytest.mark.parametrize("name", ["custodes.yml", "custodes-tests.yml"])
+def test_the_workflows_users_copy_pin_the_checkout_that_this_repository_uses(name: str) -> None:
+    """The README and the manual show these files (``tests/test_manual.py`` compares them)."""
+    text = (REPO_ROOT / "docs" / "examples" / "ci" / name).read_text(encoding="utf-8")
+    assert "actions/checkout@" + _pinned_commit("actions/checkout") in text
+    steps = [step for job in yaml.safe_load(text)["jobs"].values() for step in job["steps"]]
+    for action in (step["uses"] for step in steps if "uses" in step):
+        name_, _, ref = action.partition("@")
+        pinned = re.fullmatch(r"[0-9a-f]{40}", ref)
+        assert pinned or name_ == "saliAlavi/custodes", action
 
 
 def test_example_workflow_uploads_sarif_and_fails_on_the_audit_exit_code() -> None:

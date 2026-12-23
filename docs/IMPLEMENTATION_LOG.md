@@ -59,6 +59,7 @@
 | F-049 | icontract and deal contracts read as clauses with `--libraries` (expansion spec v0.2, milestone 4) | done | adapters/{library_contracts,python_adapter,base,smtlib_adapter}.py, ir/{module_scope,schema,z3_encoder}.py, engines/mutation.py, config.py, api.py, reporting/, cli.py | tests/test_library_contracts.py, tests/fixtures/libraries/ | 2026-12-22 |
 | F-050 | Benchmark report (`bench --report-md`), failure modes, test-suite tasks and the offline regression corpus; the MCP tool `audit_tests`; the plugin's `audit-tests` skill; documents that open with the test audit (expansion spec v0.2, milestone 5) | in-progress | bench/{failure_modes,schema,reward,runner}.py, bench/datasets/regression.jsonl, reporting/{markdown,terminal}.py, mcp_server.py, mcp_test_audit.py, cli.py, errors.py, plugins/custodes/, .github/workflows/ci.yml | tests/test_bench_report.py, tests/test_mcp_audit_tests.py, tests/test_mcp_server.py, tests/test_packaging.py | 2026-12-22 |
 | F-051 | The same results on Windows: expression depth 32 on every platform (pydantic-core's Windows serialiser limit), host-independent SARIF file URIs, and the portable tests fixed for Windows | in-progress | ir/parser.py, reporting/sarif.py | tests/test_parser.py, tests/test_sarif.py, tests/test_python_adapter.py, tests/test_sandbox_modes.py | 2026-12-22 |
+| F-052 | Documentation by situation: a short README and manual, a guide for AI agents, a tested index of examples, and a CI workflow for tests that works | in-progress | README.md, docs/MANUAL.md, docs/AI_AGENTS.md, docs/examples/README.md | tests/test_manual.py, tests/test_packaging.py, tests/test_cli_and_sarif.py | 2026-12-23 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1529,5 +1530,39 @@
 
   Last local run of these four files: 698 passed.
 - Decisions: ADR 0028, which supersedes point 2 of ADR 0008.
+- Second fix (2026-12-23): the CI run of `ffa3215` still failed the portable tests on Windows,
+  on Python 3.11 and 3.14. The probable cause, from reading the code (the job's log was not
+  available): `wait_until_empty` trusted the job's count of active processes, and Windows can
+  lower that count before an exiting process has closed its files. `Job.terminate` now keeps a
+  handle to each process of the job, and `wait_until_empty` waits for those first. A process
+  handle is signalled only once the process's own handles are closed. This has been
+  type-checked for Windows, but **not run there**.
 - Missing for `done`: a green `portable` job on Windows. The limits come from pydantic-core's
   source (255, and 99 on Windows) and from the pattern of the Windows failures.
+
+### F-052 Documentation by situation, ready for the first release  (status: in-progress)
+- What: the README, the manual and the examples start from the reader's situation ("my tests
+  pass, but do they check anything?") and not from the engines. Each use has one small example.
+  Before this, the README had 1,417 lines and the manual 3,991, and both repeated the reference.
+- Where:
+  - `README.md`: the problem, one worked example, a table of uses, installation and limits.
+  - `docs/MANUAL.md`: rewritten; one section for each situation, tests first.
+  - `docs/AI_AGENTS.md` (new): the manual's old chapter 6, shortened.
+  - `docs/examples/README.md` (new): every example by situation, with the command to run and the
+    text to look for. `examples/README.md` (new) points to it.
+  - `docs/examples/ci/custodes-tests.yml` (new): a pull-request check for tests.
+  - `docs/REFERENCE.md`: took over the facts that only the README had.
+  - `pyproject.toml`: a new summary line, and the macOS and Windows classifiers.
+- Fixed on the way: the README and the reference showed the GitHub Action with `target:` and
+  nothing else. The action's own environment has no pytest, so that workflow could not run the
+  tests. The documents now install the project in the job and pass `tests-args: --python python`.
+- Tests: `tests/test_manual.py` now runs every command of the README, the manual and the guide
+  for AI agents, and every row of the examples index. `tests/test_cli_and_sarif.py`: the README
+  no longer quotes this repository's own workflow, so that comparison is gone. A new test checks
+  that the workflows users copy pin their actions. Full suite on Python 3.11 (Slurm job
+  9252301): 3412 passed, 1 skipped. Ruff and `mypy --strict` for Linux, Windows and macOS are
+  clean. The built wheel passes `twine check --strict`, and the first examples run from it in a
+  fresh Python 3.12 environment.
+- Missing for `done`: the release itself. The documents already say `pip install custodes`, so
+  they are only true once `v0.1.0` is on PyPI. `custodes-tests.yml` and the action with
+  `--python python` have not run on GitHub.
