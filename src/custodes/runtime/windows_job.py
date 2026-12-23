@@ -24,16 +24,21 @@ assert sys.platform == "win32", "custodes.runtime.windows_job is imported only o
 import ctypes  # noqa: E402 - after the platform check, which tells mypy the platform
 import time  # noqa: E402
 from ctypes import wintypes  # noqa: E402
+from typing import Any  # noqa: E402
 
 __all__ = ["Job", "available"]
 
+_ERROR_MORE_DATA = 234
 _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x0400
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+_SYNCHRONIZE = 0x0010_0000
 _TERMINATED_EXIT_CODE = 1
+_WAIT_OBJECT_0 = 0
 
 
 class _IoCounters(ctypes.Structure):
@@ -112,8 +117,23 @@ _kernel32.QueryInformationJobObject.argtypes = (
     ctypes.POINTER(wintypes.DWORD),
 )
 _kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+_kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+_kernel32.WaitForSingleObject.restype = wintypes.DWORD
 _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
 _kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+def _process_id_list(capacity: int) -> ctypes.Structure:
+    """An empty ``JOBOBJECT_BASIC_PROCESS_ID_LIST`` with room for ``capacity`` ids."""
+
+    class ProcessIdList(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", wintypes.DWORD),
+            ("NumberOfProcessIdsInList", wintypes.DWORD),
+            ("ProcessIdList", ctypes.c_size_t * capacity),
+        ]
+
+    return ProcessIdList()
 
 
 def _failure(what: str) -> OSError:
@@ -134,6 +154,7 @@ class Job:
         if not handle:
             raise _failure("CreateJobObjectW")
         self._handle: int | None = handle
+        self._ending: list[int] = []
         info = _ExtendedLimitInformation()
         info.BasicLimitInformation.LimitFlags = (
             _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
@@ -164,9 +185,34 @@ class Job:
             _kernel32.CloseHandle(process)
 
     def terminate(self) -> None:
-        """End every process in the job (no error if they have all exited)."""
+        """End every process in the job (no error if they have all exited).
+
+        A handle to each of them is kept first, so that :meth:`wait_until_empty` can wait
+        for the processes themselves.
+        """
         if self._handle is not None:
+            self._ending += self._open_processes()
             _kernel32.TerminateJobObject(self._handle, _TERMINATED_EXIT_CODE)
+
+    def _open_processes(self) -> list[int]:
+        """A handle to wait on for each process now in the job (none if it cannot be queried)."""
+        capacity = 64
+        while True:
+            ids: Any = _process_id_list(capacity)
+            if _kernel32.QueryInformationJobObject(
+                self._handle,
+                _JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS,
+                ctypes.byref(ids),
+                ctypes.sizeof(ids),
+                None,
+            ):
+                break
+            if ctypes.get_last_error() != _ERROR_MORE_DATA:
+                return []
+            capacity *= 2
+        pids = ids.ProcessIdList[: ids.NumberOfProcessIdsInList]
+        handles = (_kernel32.OpenProcess(_SYNCHRONIZE, False, pid) for pid in pids)
+        return [handle for handle in handles if handle]
 
     def active_processes(self) -> int:
         """How many processes of the job are still running (0 once the job is closed).
@@ -188,14 +234,21 @@ class Job:
         return int(info.ActiveProcesses)
 
     def wait_until_empty(self, timeout: float) -> bool:
-        """Wait at most ``timeout`` seconds until no process of the job is running; return
+        """Wait at most ``timeout`` seconds until the job's processes have ended; return
         whether that happened (``False`` also if the job cannot be queried).
 
         :meth:`terminate` only starts ending the processes.  Until they have ended, the
         files they hold open, such as the output log that a run's processes inherit,
-        cannot be deleted on Windows.
+        cannot be deleted on Windows.  The job's count of active processes can reach 0
+        while an exiting process still has its files open; the process object is signalled
+        only after they are closed.  So the processes that :meth:`terminate` ended are
+        waited for first, and the count then covers any that started in between.
         """
         deadline = time.monotonic() + timeout
+        for handle in self._ending:
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            if _kernel32.WaitForSingleObject(handle, remaining_ms) != _WAIT_OBJECT_0:
+                return False
         while True:
             try:
                 if self.active_processes() == 0:
@@ -209,6 +262,9 @@ class Job:
 
     def close(self) -> None:
         """Close the job; the system ends the processes still in it."""
+        ending, self._ending = self._ending, []
+        for process in ending:
+            _kernel32.CloseHandle(process)
         handle, self._handle = self._handle, None
         if handle is not None:
             _kernel32.CloseHandle(handle)
