@@ -22,10 +22,12 @@ import sys
 assert sys.platform == "win32", "custodes.runtime.windows_job is imported only on Windows"
 
 import ctypes  # noqa: E402 - after the platform check, which tells mypy the platform
+import time  # noqa: E402
 from ctypes import wintypes  # noqa: E402
 
 __all__ = ["Job", "available"]
 
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x0400
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -70,6 +72,22 @@ class _ExtendedLimitInformation(ctypes.Structure):
     ]
 
 
+class _BasicAccountingInformation(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
+_EMPTY_POLL_S = 0.01
+"""How often :meth:`Job.wait_until_empty` asks whether the job's processes have ended."""
+
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
 _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -86,6 +104,14 @@ _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
 _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
 _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
 _kernel32.TerminateJobObject.restype = wintypes.BOOL
+_kernel32.QueryInformationJobObject.argtypes = (
+    wintypes.HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+)
+_kernel32.QueryInformationJobObject.restype = wintypes.BOOL
 _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
 _kernel32.CloseHandle.restype = wintypes.BOOL
 
@@ -141,6 +167,45 @@ class Job:
         """End every process in the job (no error if they have all exited)."""
         if self._handle is not None:
             _kernel32.TerminateJobObject(self._handle, _TERMINATED_EXIT_CODE)
+
+    def active_processes(self) -> int:
+        """How many processes of the job are still running (0 once the job is closed).
+
+        Raises:
+            OSError: if the job cannot be queried.
+        """
+        if self._handle is None:
+            return 0
+        info = _BasicAccountingInformation()
+        if not _kernel32.QueryInformationJobObject(
+            self._handle,
+            _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        ):
+            raise _failure("QueryInformationJobObject")
+        return int(info.ActiveProcesses)
+
+    def wait_until_empty(self, timeout: float) -> bool:
+        """Wait at most ``timeout`` seconds until no process of the job is running; return
+        whether that happened (``False`` also if the job cannot be queried).
+
+        :meth:`terminate` only starts ending the processes.  Until they have ended, the
+        files they hold open, such as the output log that a run's processes inherit,
+        cannot be deleted on Windows.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if self.active_processes() == 0:
+                    return True
+            except OSError:
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(_EMPTY_POLL_S, remaining))
 
     def close(self) -> None:
         """Close the job; the system ends the processes still in it."""

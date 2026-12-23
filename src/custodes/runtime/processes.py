@@ -30,6 +30,7 @@ from typing import IO, Any
 from custodes.runtime.capabilities import SandboxCapabilities
 
 __all__ = [
+    "JOB_EXIT_WAIT_S",
     "ContainedProcess",
     "kill_marked_processes",
     "signal_name",
@@ -39,6 +40,9 @@ __all__ = [
 
 _TASKKILL_TIMEOUT_S = 30.0
 """Longest wait for ``taskkill`` (Windows, where no job object could be made)."""
+
+JOB_EXIT_WAIT_S = 10.0
+"""Longest wait for a terminated Windows job's processes to end (then the job is closed)."""
 
 _MAX_POLL_S = 86_400.0
 """Longest single ``poll()`` wait (``poll`` takes at most ``2**31 - 1`` ms)."""
@@ -151,11 +155,14 @@ class ContainedProcess:
 
         The process group (or job, or process tree) is killed, the process is waited
         for, and in ``linux-rlimit`` mode the processes carrying the run's token are
-        killed too.  A job object is closed.
+        killed too.  A job object is waited for until its processes have ended (at most
+        :data:`JOB_EXIT_WAIT_S`), so the files they held can be deleted, and closed.
         """
         try:
             self.kill()
             self.process.wait()
+            if self._job is not None:
+                self._job.wait_until_empty(JOB_EXIT_WAIT_S)
             if self._marker is not None and self._capabilities.token_scan:
                 kill_marked_processes(self._marker)
         finally:

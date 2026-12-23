@@ -127,7 +127,8 @@ like, and the base exception is `custodes.errors.CustodesError`.
     the `/proc` token scan;
   - `posix-basic` (macOS): the CPU limit, signal time-outs and the process group;
   - `subprocess-timeout` (Windows): wall-clock limits, a timer-thread time-out, and a job object
-    (`taskkill /T` where none can be made).
+    (`taskkill /T` where none can be made). After a run, Custodes waits until every process
+    of its job has ended, so the run's files can be deleted.
 
   Reports that ran code have a `sandbox` section (`mode`, `memory_limit`, `cpu_limit`,
   `process_cleanup`, `warnings`). It is also in SARIF (`run.properties.custodes.sandbox`, with

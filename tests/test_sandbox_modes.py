@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -369,6 +371,44 @@ def test_a_test_run_without_signals_or_limits_is_still_ended_at_its_time_limit(
     (outcome,) = runner.run([job])
     assert outcome.status == "timeout"
     assert outcome.exit_code is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows only")
+def test_a_finished_run_has_let_go_of_its_output_before_finish_returns(tmp_path: Path) -> None:
+    """Terminating a job only starts ending its processes, and on Windows a file that one
+    of them still has open cannot be deleted.  ``finish`` waits until the job is empty
+    (regression: the scratch directory of a timed-out test run could not be removed,
+    because a virtualenv's ``python.exe`` starts the real interpreter as a child, which
+    still held the run's ``output.log``)."""
+    from custodes.runtime.processes import start_contained
+
+    ready = tmp_path / "ready"
+    grandchild = (
+        f"import pathlib, time; pathlib.Path({str(ready)!r}).write_text('x'); time.sleep(60)"
+    )
+    child = (
+        "import subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); time.sleep(60)"
+    )
+    log = tmp_path / "output.log"
+    with open(log, "wb") as output:
+        run = start_contained(
+            [sys.executable, "-c", child],
+            sandbox_capabilities("subprocess-timeout"),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            cwd=tmp_path,
+            env=dict(os.environ),
+        )
+        assert run.capabilities.job_objects
+        deadline = time.monotonic() + 60
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists(), "the grandchild did not start"
+        run.finish()
+    log.unlink()  # PermissionError (WinError 32) while a process of the run holds it
+    assert not log.exists()
 
 
 # ---------------------------------------------------------------------------

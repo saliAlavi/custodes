@@ -49,9 +49,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +74,13 @@ _WAIT_SLICE_S = 0.2
 
 _CPU_EXTRA_S = 30
 """CPU seconds per core beyond a run's wall-clock limit (the wall clock ends it first)."""
+
+_REMOVE_RETRY_S = 5.0
+"""How long removing the scratch directory is retried on Windows, where a file that
+another process (an antivirus scanner, a run's last process) still has open cannot be
+deleted."""
+
+_REMOVE_RETRY_PAUSE_S = 0.05
 
 _DETAIL_CHARS = 1500
 """How much of the end of a run's output an ``error`` outcome quotes."""
@@ -143,7 +150,7 @@ class PytestRunner:
         batch = CancellationToken()
         outer = current_token()
         with (
-            tempfile.TemporaryDirectory(prefix="custodes-tests-") as directory,
+            _scratch_directory() as directory,
             outer.interrupter(batch.cancel) if outer is not None else nullcontext(),
         ):
             bootstrap = Path(directory) / BOOTSTRAP_NAME
@@ -267,6 +274,41 @@ class PytestRunner:
         used = self._used
         if used is None or (used.job_objects and not run.job_objects):
             self._used = run
+
+
+@contextmanager
+def _scratch_directory() -> Iterator[str]:
+    """A private temporary directory for a batch of runs, removed afterwards.
+
+    Raises:
+        ExecutionError: if it cannot be removed (on Windows, after retrying for
+            :data:`_REMOVE_RETRY_S` seconds).
+    """
+    directory = tempfile.mkdtemp(prefix="custodes-tests-")
+    try:
+        yield directory
+    finally:
+        _remove_tree(Path(directory))
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove ``path`` and everything below it, retrying on Windows while a file is in use.
+
+    Raises:
+        ExecutionError: if it cannot be removed.
+    """
+    deadline = time.monotonic() + _REMOVE_RETRY_S
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError as exc:
+            if sys.platform == "win32" and time.monotonic() < deadline:
+                time.sleep(_REMOVE_RETRY_PAUSE_S)
+                continue
+            raise ExecutionError(f"cannot remove the scratch directory {path}: {exc}") from exc
 
 
 def _outcome(

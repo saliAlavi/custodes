@@ -1496,6 +1496,18 @@
   - `ir/parser.py`: `MAX_EXPRESSION_DEPTH` lowered from 64 to 32.
   - `reporting/sarif.py`: `_file_uri` builds the URI from the path's text and never calls
     `as_uri()`.
+  - `runtime/windows_job.py`: `Job.active_processes` and `Job.wait_until_empty` use
+    `QueryInformationJobObject`.
+  - `runtime/processes.py`: `ContainedProcess.finish` waits until the job is empty, for at
+    most `JOB_EXIT_WAIT_S` = 10 s.
+  - `runtime/pytest_runner.py`: on Windows, removing the scratch directory is retried for
+    5 s; if it still fails, the result is an `ExecutionError`, not a raw `PermissionError`.
+
+  The second Windows CI run showed the job problem on Python 3.11. `finish` waited only for
+  the top process, and on Windows a virtualenv's `python.exe` is a launcher that starts the
+  real interpreter as a child. That child could still hold the run's `output.log` open when
+  the scratch directory was removed (WinError 32). The failure was intermittent: the test
+  passed in the first run.
 - How to use: nothing to do. A clause nested more than 32 levels deep is an
   `UNSUPPORTED_SPEC` error ("expression is too deeply nested to analyse").
 - Tests:
@@ -1509,7 +1521,11 @@
     - paths are replaced in JSON-escaped form;
     - the module's doctests cover `_file_uri`.
   - `tests/test_python_adapter.py`: the file is written as bytes.
-  - `tests/test_sandbox_modes.py`: the cleanup expected on Windows is `job-object`.
+  - `tests/test_sandbox_modes.py`:
+    - the cleanup expected on Windows is `job-object`;
+    - new, Windows only: `test_a_finished_run_has_let_go_of_its_output_before_finish_returns`.
+      A run's grandchild holds the log open, and the log must be deletable as soon as
+      `finish` returns.
 
   Last local run of these four files: 698 passed.
 - Decisions: ADR 0028, which supersedes point 2 of ADR 0008.
