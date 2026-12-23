@@ -958,7 +958,7 @@ def test_load_path_of_undecodable_file_is_an_adapter_error(tmp_path: Path) -> No
 
 def test_read_text_helper_for_adapters(tmp_path: Path) -> None:
     good = tmp_path / "spec.smt2"
-    good.write_text("(assert true)\n", encoding="utf-8")
+    good.write_bytes(b"(assert true)\n")  # write_text would write \r\n on Windows
     assert read_text(good) == "(assert true)\n"
     bad = tmp_path / "bad.smt2"
     bad.write_bytes(b"\xff\xfe")

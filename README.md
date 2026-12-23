@@ -576,7 +576,7 @@ def withdraw(balance: int, amount: int) -> int:
 
 Anything else is rejected with an error that names the construct: slices, comprehensions,
 `None`, calls such as `sorted(xs)` or `math.sqrt(y)`, `x ** y` with a non-literal exponent, and
-expressions nested deeper than 64 levels. In a condition position, a non-`bool` value is read
+expressions nested deeper than 32 levels. In a condition position, a non-`bool` value is read
 with Python truthiness (`v != 0`, or `len(v) != 0` for `str` and `list`).
 
 **What `result` means.** In a postcondition, `result` is the function's return value, of the

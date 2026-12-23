@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 import jsonschema
 import pytest
@@ -865,7 +866,7 @@ def test_files_outside_base_path_get_absolute_file_uris(reports: Reports) -> Non
         assert "uriBaseId" not in artifact
         parsed = urlparse(artifact["uri"])
         assert parsed.scheme == "file"
-        path = Path(unquote(parsed.path))
+        path = Path(url2pathname(parsed.path))  # /C:/x is C:\x on Windows
         assert path.is_absolute()
         assert path.is_file()
     (run,) = log["runs"]
@@ -876,7 +877,7 @@ def test_absolute_paths_without_base_path_get_file_uris(reports: Reports) -> Non
     for artifact in artifact_locations(export(reports.findings)):
         assert "uriBaseId" not in artifact
         assert artifact["uri"].startswith("file:///")
-        assert Path(unquote(urlparse(artifact["uri"]).path)).is_file()
+        assert Path(url2pathname(urlparse(artifact["uri"]).path)).is_file()
 
 
 def test_relative_paths_are_resolved_against_the_working_directory(
@@ -1300,7 +1301,8 @@ def test_copied_project_exports_the_same_log_apart_from_the_root(
     """Moving the checkout changes only originalUriBaseIds (same report, rebased paths)."""
     copy_root = tmp_path / "copy"
     shutil.copytree(reports.root, copy_root)
-    old, new = str(reports.root), str(copy_root)
+    # As written inside JSON strings: a Windows path's backslashes are escaped there.
+    old, new = (json.dumps(str(root))[1:-1] for root in (reports.root, copy_root))
     rebased = AuditReport.model_validate_json(reports.smtlib.model_dump_json().replace(old, new))
     first = export(reports.smtlib, base_path=reports.root)
     second = export(rebased, base_path=copy_root)

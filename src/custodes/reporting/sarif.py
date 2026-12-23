@@ -89,7 +89,7 @@ from dataclasses import dataclass
 from email.message import Message
 from enum import Enum
 from importlib import metadata
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Final, cast
 from urllib.parse import quote_from_bytes, urlsplit
 
@@ -779,19 +779,28 @@ def _quote(path: str) -> str:
 
 
 def _file_uri(absolute: PurePath) -> str:
-    """The ``file://`` URI of an absolute path, written as :meth:`PurePath.as_uri` writes it
-    (``file:///C:/x`` for a Windows drive, ``file://server/share/x`` for a UNC path) also
-    when that method refuses the name (a lone surrogate)."""
-    try:
-        return absolute.as_uri()
-    except (UnicodeEncodeError, ValueError):
-        posix = absolute.as_posix()
+    """The ``file://`` URI of an absolute path (RFC 8089): ``file:///C:/x`` for a Windows
+    drive, ``file://server/share/x`` for a UNC path, ``file:///x`` for a POSIX path.
+
+    It is built from the path's text alone, as :meth:`PurePath.as_uri` writes valid names,
+    so the same path gives the same URI on every host.  ``as_uri`` itself is not used: it
+    encodes with the host's filesystem encoding, so a name with a lone surrogate gets
+    different bytes on Windows (``surrogatepass``) than on Linux, also for Windows paths
+    from Python 3.14 on.
+
+    >>> _file_uri(PureWindowsPath("C:/work/a b.py"))
+    'file:///C:/work/a%20b.py'
+    >>> _file_uri(PureWindowsPath("//server/share/x.py"))
+    'file://server/share/x.py'
+    """
+    posix = absolute.as_posix()
+    if isinstance(absolute, PureWindowsPath):
         drive = absolute.drive
         if len(drive) == 2 and drive[1] == ":":
             return f"file:///{drive}{_quote(posix[2:])}"
         if posix.startswith("//"):
             return f"file:{_quote(posix)}"
-        return f"file://{_quote(posix)}"
+    return f"file://{_quote(posix)}"
 
 
 # ---------------------------------------------------------------------------

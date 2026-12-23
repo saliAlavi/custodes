@@ -14,11 +14,12 @@ from __future__ import annotations
 
 import ast
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from custodes.errors import (
     EvaluationError,
@@ -56,6 +57,7 @@ from custodes.ir.schema import (
     Const,
     ConstValue,
     Expr,
+    FunctionUnit,
     IfExp,
     LogicOp,
     Name,
@@ -1337,7 +1339,11 @@ def test_scanner_detects_eval_and_exec_but_not_methods_named_eval() -> None:
 def test_no_eval_or_exec_in_src() -> None:
     files = sorted(SRC.rglob("*.py"))
     assert SRC / "custodes" / "ir" / "parser.py" in files
-    hits = [hit for path in files for hit in dynamic_exec_calls(path.read_text(), str(path))]
+    hits = [
+        hit
+        for path in files
+        for hit in dynamic_exec_calls(path.read_text(encoding="utf-8"), str(path))
+    ]
     assert hits == []
 
 
@@ -1506,6 +1512,35 @@ def test_every_accepted_expression_round_trips_through_json(shape: str) -> None:
     unit = FunctionUnit(spec=spec)
     assert FunctionUnit.model_validate_json(unit.model_dump_json()) == unit
     assert SpecIR.model_validate_json(spec.model_dump_json()) == spec
+
+
+WINDOWS_SERIALISER_LIMIT = 99
+"""pydantic-core's ``RECURSION_GUARD_LIMIT`` for CPython on Windows (255 elsewhere)."""
+
+SPARE_SERIALISER_LEVELS = 25
+"""Levels the deepest accepted ``FunctionUnit`` must leave free on Windows."""
+
+
+class _Box(BaseModel):
+    """One more nested model around a value, as the models that hold a spec add."""
+
+    inner: _Box | FunctionUnit
+
+
+@pytest.mark.parametrize("shape", ["sum", "compare", "ifexp", "boolop"])
+def test_every_accepted_spec_serialises_within_the_windows_serialiser_limit(shape: str) -> None:
+    """pydantic-core serialises at most 99 nested values on Windows and 255 elsewhere (ADR
+    0028).  Nested inside as many extra models as the larger limit allows beyond Windows'
+    (plus a spare margin), the deepest accepted unit still serialises, so the Windows limit
+    is checked here on Linux too."""
+    params = [Param(name="a", type=INT), Param(name="b", type=INT), Param(name="p", type=BOOL)]
+    text = _condition_at_the_limit(shape)
+    unit = FunctionUnit(spec=build_spec("f", params, BOOL, requires=[text], ensures=[text]))
+    platform_limit = WINDOWS_SERIALISER_LIMIT if sys.platform == "win32" else 255
+    value: _Box | FunctionUnit = unit
+    for _ in range(platform_limit - WINDOWS_SERIALISER_LIMIT + SPARE_SERIALISER_LEVELS):
+        value = _Box(inner=value)
+    assert '"name":"f"' in value.model_dump_json()
 
 
 @pytest.mark.parametrize("shape", ["sum", "compare", "ifexp", "boolop"])

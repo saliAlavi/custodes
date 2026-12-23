@@ -58,6 +58,7 @@
 | F-048 | Incremental runs: `--changed-only` / `--base REF` on `audit` and `audit-tests`, `NO_TARGETS`, and the action's `mode`, `base-ref`, `min-mks` inputs (expansion spec v0.2, milestone 3) | in-progress | changes.py, api.py, testaudit/suite.py, reporting/, cli.py, action.yml | tests/test_changes.py, tests/test_github_action.py | 2026-12-22 |
 | F-049 | icontract and deal contracts read as clauses with `--libraries` (expansion spec v0.2, milestone 4) | done | adapters/{library_contracts,python_adapter,base,smtlib_adapter}.py, ir/{module_scope,schema,z3_encoder}.py, engines/mutation.py, config.py, api.py, reporting/, cli.py | tests/test_library_contracts.py, tests/fixtures/libraries/ | 2026-12-22 |
 | F-050 | Benchmark report (`bench --report-md`), failure modes, test-suite tasks and the offline regression corpus; the MCP tool `audit_tests`; the plugin's `audit-tests` skill; documents that open with the test audit (expansion spec v0.2, milestone 5) | in-progress | bench/{failure_modes,schema,reward,runner}.py, bench/datasets/regression.jsonl, reporting/{markdown,terminal}.py, mcp_server.py, mcp_test_audit.py, cli.py, errors.py, plugins/custodes/, .github/workflows/ci.yml | tests/test_bench_report.py, tests/test_mcp_audit_tests.py, tests/test_mcp_server.py, tests/test_packaging.py | 2026-12-22 |
+| F-051 | The same results on Windows: expression depth 32 on every platform (pydantic-core's Windows serialiser limit), host-independent SARIF file URIs, and the portable tests fixed for Windows | in-progress | ir/parser.py, reporting/sarif.py | tests/test_parser.py, tests/test_sarif.py, tests/test_python_adapter.py, tests/test_sandbox_modes.py | 2026-12-22 |
 
 ## Entries
 ### F-001 Project skeleton  (status: done)
@@ -1482,3 +1483,35 @@
     tested.
   - Until Custodes is on PyPI, the plugin's `uvx --from custodes==0.1.0` server cannot
     start; the documents give the GitHub command instead.
+
+### F-051 The same results on Windows  (status: in-progress)
+- What: Custodes gives the same results on Windows as on Linux. Before this change, two
+  things differed:
+  - A spec nested more than about 47 levels deep could not be serialised on Windows.
+  - A SARIF file URI for a name with a lone surrogate depended on the host.
+
+  Both came to light in the first run of the `portable` CI job on Windows. That run also
+  showed six tests that assumed POSIX.
+- Where:
+  - `ir/parser.py`: `MAX_EXPRESSION_DEPTH` lowered from 64 to 32.
+  - `reporting/sarif.py`: `_file_uri` builds the URI from the path's text and never calls
+    `as_uri()`.
+- How to use: nothing to do. A clause nested more than 32 levels deep is an
+  `UNSUPPORTED_SPEC` error ("expression is too deeply nested to analyse").
+- Tests:
+  - `tests/test_parser.py`:
+    - new: `test_every_accepted_spec_serialises_within_the_windows_serialiser_limit` nests the
+      deepest accepted unit of each shape inside 155 + 25 extra models on Linux. With the old
+      limit it fails there for `compare` and `boolop`, the two shapes that failed on Windows;
+    - the no-`eval` scan now reads files as UTF-8.
+  - `tests/test_sarif.py`:
+    - URIs are turned into paths with `url2pathname`;
+    - paths are replaced in JSON-escaped form;
+    - the module's doctests cover `_file_uri`.
+  - `tests/test_python_adapter.py`: the file is written as bytes.
+  - `tests/test_sandbox_modes.py`: the cleanup expected on Windows is `job-object`.
+
+  Last local run of these four files: 698 passed.
+- Decisions: ADR 0028, which supersedes point 2 of ADR 0008.
+- Missing for `done`: a green `portable` job on Windows. The limits come from pydantic-core's
+  source (255, and 99 on Windows) and from the pattern of the Windows failures.

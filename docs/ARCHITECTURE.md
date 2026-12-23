@@ -203,10 +203,11 @@ Limits and abstractions (all deliberate, all tested):
   Unicode text and cannot be analysed or reported"); `parser.has_lone_surrogate(text)`
   is the test.  The Python adapter reports it as a per-function load error and
   leaves such constants out of `Implementation.constants`.
-* The parser rejects expressions nested deeper than `MAX_EXPRESSION_DEPTH = 64`
+* The parser rejects expressions nested deeper than `MAX_EXPRESSION_DEPTH = 32`
   (`UnsupportedExpressionError("expression is too deeply nested to analyse")`),
-  independent of the caller's stack depth; everything accepted round-trips
-  through JSON.  The translator reports statement nesting deeper than
+  independent of the caller's stack depth and of the platform; everything
+  accepted round-trips through JSON, also under pydantic-core's Windows
+  serialiser limit of 99 nested values (ADR 0028).  The translator reports statement nesting deeper than
   `MAX_STATEMENT_DEPTH = 100` as not symbolic.
 * Z3 strings hold code points up to U+2FFFF (`solver.MAX_Z3_CHAR`).  A literal
   with a larger character is `UnsupportedExpressionError`; symbolic results

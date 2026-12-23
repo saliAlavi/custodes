@@ -705,7 +705,8 @@ def test_without_posix_modules_custodes_imports_runs_and_picks_the_weakest_mode(
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    cleanup = "taskkill" if sys.platform == "win32" else "process-group"
+    # Windows: a job object holds the run (taskkill is only the fallback when none can be made).
+    cleanup = "job-object" if sys.platform == "win32" else "process-group"
     assert completed.stdout.splitlines() == [
         f"subprocess-timeout {cleanup}",
         "smt True 1 None",

@@ -2979,9 +2979,9 @@ never runs them with `eval`.
 
 Not supported, and reported with an error that names the construct: list literals (`xs + [0]`),
 slices, comprehensions, `None`, method calls (`s.startswith(...)`), other function calls (`sorted(xs)`,
-`math.sqrt(y)`), `x ** y` with a non-literal exponent, and expressions nested more than 64
-levels deep. `result`, `implies`, `iff`, `xor`, `forall`, `exists` and the builtin names above
-are reserved and cannot be parameter names.
+`math.sqrt(y)`), `x ** y` with a non-literal exponent, and expressions nested more than 32
+levels deep (the same limit on every platform, ADR 0028). `result`, `implies`, `iff`, `xor`,
+`forall`, `exists` and the builtin names above are reserved and cannot be parameter names.
 
 **Rules of meaning.**
 

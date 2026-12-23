@@ -52,6 +52,9 @@ like, and the base exception is `custodes.errors.CustodesError`.
   - `abs`, `min`, `max`, `len`, `int`, `float`, `bool`;
   - bounded `forall` / `exists`, which can nest.
 
+  Expressions may nest up to 32 levels, the same on every platform. That is the deepest that
+  pydantic can serialise on Windows with room to spare (ADR 0028).
+
   The types are `int`, `float` (analysed as Z3 reals), `bool`, `str` and `list[T]`. A clause that
   would raise counts as false. `float(e)` is a real conversion also for a `float`-declared value,
   which may hold a Python `int` that `float()` rounds or rejects. Module-level literal constants
@@ -179,7 +182,8 @@ like, and the base exception is `custodes.errors.CustodesError`.
 - **SARIF 2.1.0 export** for GitHub code scanning. It has one rule per finding kind (load errors
   use the `UNSUPPORTED_SPEC` rule, their finding kind), locations relative to the working
   directory, and stable partial fingerprints. It is validated against the official schema in the
-  tests.
+  tests. A `file://` URI is built from the path's text, so a path gives the same URI on every
+  host and Python version (ADR 0028).
 - **GitHub Action** (`action.yml`, `uses: saliAlavi/custodes@v0.1.0`). It installs Custodes,
   audits the given paths, uploads the SARIF report to code scanning, and fails the step when the
   gate fails. Its inputs are `paths`, `args`, `sarif-file`, `upload-sarif`, `category`,

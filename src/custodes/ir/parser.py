@@ -82,14 +82,20 @@ RESERVED_NAMES = (
 MAX_POW_EXPONENT = 16
 TOO_DEEPLY_NESTED = "expression is too deeply nested to analyse"
 
-MAX_EXPRESSION_DEPTH = 64
+MAX_EXPRESSION_DEPTH = 32
 """Deepest expression (nodes on the longest root-to-leaf path) the parser accepts.
 
 Checked on the Python syntax tree before translation and on the typed IR after
-it.  A ``SpecIR`` serialises to JSON with at most two JSON levels per IR level,
-and pydantic-core reads JSON nested up to about 200 levels; 64 keeps every
-accepted spec (also inside a larger report) well inside that, and keeps the
-recursive translation, encoding and evaluation far from Python's recursion limit.
+it.  The binding limit is pydantic-core's serialiser, which stops at 255 nested
+values on Linux and macOS but at 99 on Windows (``RECURSION_GUARD_LIMIT``, to
+protect the smaller stack there).  An IR level costs it at most two of those
+(comparisons and ``and``/``or`` hold their operands in a list), and a
+``FunctionUnit`` adds 5, so the deepest accepted unit uses 2 * 32 + 5 = 69 on
+every platform and leaves 30 for the models around it.  The same limit applies
+on every platform, so whether a clause is accepted never depends on where
+Custodes runs (ADR 0028).  The shipped benchmark's deepest clause is 6 deep.
+JSON reading (200 levels), the recursive translation, encoding and evaluation
+are all far from their limits at this depth.
 """
 
 _UNSHOWABLE = "<expression too deeply nested to show>"
