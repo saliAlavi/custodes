@@ -248,7 +248,7 @@ GitHub code scanning. In the workflow above, replace the last step with this one
 `security-events: write` under `permissions` (for a private repository, also `actions: read`):
 
 ```yaml
-      - uses: saliAlavi/custodes@v0.1.0
+      - uses: saliAlavi/custodes@v0.1.1
         with:
           mode: audit-tests
           tests: tests
@@ -281,7 +281,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: saliAlavi/custodes@v0.1.0
+      - uses: saliAlavi/custodes@v0.1.1
         with:
           paths: billing   # files or directories, separated by spaces or newlines
 ```

@@ -1,6 +1,6 @@
 # Custodes reference
 
-This is the complete reference for Custodes 0.1.0: every concept, option, status, finding kind,
+This is the complete reference for Custodes 0.1.1: every concept, option, status, finding kind,
 rule and limit, with the detailed version of each use case. **New to Custodes? Start with the
 [manual](MANUAL.md)**, which explains what Custodes is for and walks through each feature with
 small examples. Come here when you need the exact rules.
@@ -452,7 +452,7 @@ Every way prints:
 
 ```console
 $ custodes --version
-custodes 0.1.0
+custodes 0.1.1
 ```
 
 The **`[llm]` extra** installs `anthropic>=2.20.0` and `openai>=3.66.0`. Only
@@ -482,7 +482,7 @@ def withdraw(balance: int, amount: int) -> int:
 
 ```console
 $ custodes audit examples/withdraw.py
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: examples/withdraw.py
 
 withdraw  examples/withdraw.py:18 ──────────────────────────────────────────────
@@ -554,7 +554,7 @@ def fee(amount: int, premium: bool) -> int:
 
 ```console
 $ custodes audit fee.py
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: fee.py
 
 fee  fee.py:6 ──────────────────────────────────────────────────────────────────
@@ -736,7 +736,7 @@ def fee(amount: int, premium: bool) -> int:
 
 ```console
 $ custodes audit fee.py --min-mks 1.0
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: fee.py
 
 fee  fee.py:8 ──────────────────────────────────────────────────────────────────
@@ -788,7 +788,7 @@ pytest. The static checks read them without running them:
 
 ```console
 $ custodes audit-tests test_pricing.py
-Custodes 0.1.0 audit-tests: 3 tests in 1 file
+Custodes 0.1.1 audit-tests: 3 tests in 1 file
 
 Findings (2 critical, 1 high, 0 warning, 0 info)
     CRITICAL (2)
@@ -874,7 +874,7 @@ postcondition, `result >= 0`:
 
 ```console
 $ custodes audit examples/weak_withdraw.py
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: examples/weak_withdraw.py
 
 withdraw  examples/weak_withdraw.py:15 ─────────────────────────────────────────
@@ -1004,7 +1004,7 @@ file in them ([7.2](#72-custodes-audit-path)):
 
 ```console
 $ custodes audit examples
-Custodes 0.1.0: 3 functions audited in 3 files
+Custodes 0.1.1: 3 functions audited in 3 files
 files: examples/weak_withdraw.py, examples/withdraw.py, examples/withdraw.smt2
 ...
 Verdict: FAILED
@@ -1323,7 +1323,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: saliAlavi/custodes@v0.1.0
+      - uses: saliAlavi/custodes@v0.1.1
         with:
           paths: src/specs          # files or directories, separated by spaces or newlines
           args: --min-mks 0.9       # optional: extra `custodes audit` options
@@ -1343,7 +1343,7 @@ found and the step stops with exit 2:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: saliAlavi/custodes@v0.1.0
+      - uses: saliAlavi/custodes@v0.1.1
         with:
           mode: both
           paths: src/specs
@@ -1468,7 +1468,7 @@ The same audit command, run locally on copies of the two example files:
 
 ```console
 $ custodes audit examples/withdraw.py examples/withdraw.smt2 --format sarif --output custodes.sarif
-Custodes 0.1.0: PASSED; 2 functions in 2 files; findings: 0 critical, 2 warning, 0 info; SARIF report written to custodes.sarif
+Custodes 0.1.1: PASSED; 2 functions in 2 files; findings: 0 critical, 2 warning, 0 info; SARIF report written to custodes.sarif
 $ echo $?
 0
 ```
@@ -1582,7 +1582,7 @@ In Claude Code:
 
 From a shell, the same is `claude plugin marketplace add saliAlavi/custodes` and then
 `claude plugin install custodes@custodes`. The plugin starts the server with
-`uvx --from custodes==0.1.0 custodes mcp`, so it needs [uv](https://docs.astral.sh/uv/) on your
+`uvx --from custodes==0.1.1 custodes mcp`, so it needs [uv](https://docs.astral.sh/uv/) on your
 `PATH`. The first start downloads that version of Custodes from PyPI. Its tools then appear to
 the model as `mcp__plugin_custodes_custodes__audit_python_spec` and so on, and `/mcp` lists the
 server as `plugin:custodes:custodes`. The plugin's files are in
@@ -3024,7 +3024,7 @@ def fee(amount: int) -> int:
 
 ```console
 $ custodes audit fee_doc.py
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: fee_doc.py
 
 fee  fee_doc.py:4 ──────────────────────────────────────────────────────────────
@@ -3081,7 +3081,7 @@ Verdict: PASSED
 
   ```console
   $ custodes audit places.py
-  Custodes 0.1.0: 0 functions audited in 1 file
+  Custodes 0.1.1: 0 functions audited in 1 file
   files: places.py
   No function with a specification was found.
 
@@ -3410,7 +3410,7 @@ is a small example.
 
 `custodes audit` prints, in this order:
 
-1. A header: `Custodes 0.1.0: N functions audited in M files` and the list of files.
+1. A header: `Custodes 0.1.1: N functions audited in M files` and the list of files.
 2. For each function, a block that starts with a rule line `name  path:line ────`:
    - `Contract`: the clauses, in source order.
    - `Engine 1 checks`: one row per Z3 query, with its answer, its time in ms and its clause.
@@ -3676,7 +3676,7 @@ Usage: custodes [OPTIONS] COMMAND [ARGS]...
 
 | Option | Meaning |
 |---|---|
-| `--version` | Show the Custodes version and exit (`custodes 0.1.0`). |
+| `--version` | Show the Custodes version and exit (`custodes 0.1.1`). |
 | `--help` | Show the help and exit. |
 
 Commands: `audit`, `audit-tests`, `diff`, `disambiguate`, `bench`, `mcp`. Without a command,
@@ -3723,7 +3723,7 @@ like this:
 
 ```console
 $ custodes audit fee.py -o fee-report.json
-Custodes 0.1.0: PASSED; 1 function in 1 file; findings: 0 critical, 0 warning, 0 info; JSON report written to fee-report.json
+Custodes 0.1.1: PASSED; 1 function in 1 file; findings: 0 critical, 0 warning, 0 info; JSON report written to fee-report.json
 ```
 
 ### 7.3 `custodes audit-tests TESTS_PATH...`
@@ -4190,7 +4190,7 @@ class Account:
 
 ```console
 $ custodes audit mixed.py
-Custodes 0.1.0: 1 function audited in 1 file
+Custodes 0.1.1: 1 function audited in 1 file
 files: mixed.py
 ...
 File-level errors (1)

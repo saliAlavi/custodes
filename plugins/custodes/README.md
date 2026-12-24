@@ -23,7 +23,7 @@ The plugin provides:
 
 ## Install
 
-The MCP server starts with `uvx --from custodes==0.1.0 custodes mcp`, so you need
+The MCP server starts with `uvx --from custodes==0.1.1 custodes mcp`, so you need
 [uv](https://docs.astral.sh/uv/) on your `PATH`. The first start downloads Custodes from PyPI.
 
 In Claude Code:

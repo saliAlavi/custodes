@@ -1562,5 +1562,10 @@
   clean. The built wheel passes `twine check --strict`, and the first examples run from it in a
   fresh Python 3.12 environment.
 - Missing for `done`: the release itself. The documents already say `pip install custodes`, so
-  they are only true once `v0.1.0` is on PyPI. `custodes-tests.yml` and the action with
+  they are only true once `v0.1.1` is on PyPI. `custodes-tests.yml` and the action with
   `--python python` have not run on GitHub.
+- Release attempt (2026-12-23): the tag `v0.1.0` built, and trusted publishing logged in and
+  created the PyPI project, but PyPI refused `custodes-0.1.0-py3-none-any.whl`: "This filename was
+  previously used by a file that has since been deleted". Nothing was uploaded. The first release
+  is therefore 0.1.1, with the same code. Whether other version numbers were used before cannot
+  be seen from outside.

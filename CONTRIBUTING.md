@@ -115,7 +115,7 @@ in the README, the manual, the plugin's documents, the example workflow and the 
    `plugins/custodes/.mcp.json`. Then update the documentation that names the old version: the
    README's citation, the `saliAlavi/custodes@v...` refs, the `custodes==` pins and the sample
    output. `uv run pytest tests/test_packaging.py` lists every place still naming the old
-   version, and `git grep -n 0.1.0 -- ':!uv.lock' ':!CHANGELOG.md' ':!docs/adr'` finds the rest.
+   version, and `git grep -n 0.1.1 -- ':!uv.lock' ':!CHANGELOG.md' ':!docs/adr'` finds the rest.
 3. In `CHANGELOG.md`, give the version's section its date: `## [0.2.0] - 2027-01-31`.
 4. Run the checks above, merge to `main`, then tag and push:
    `git tag -a v0.2.0 -m "Custodes 0.2.0" && git push origin v0.2.0`.

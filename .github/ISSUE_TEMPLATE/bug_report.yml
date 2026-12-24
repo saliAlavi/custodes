@@ -35,7 +35,7 @@ body:
     attributes:
       label: Custodes version
       description: The output of `custodes --version`.
-      placeholder: custodes 0.1.0
+      placeholder: custodes 0.1.1
     validations:
       required: true
   - type: input

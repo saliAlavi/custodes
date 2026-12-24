@@ -173,7 +173,7 @@ jobs:
       - run: custodes audit-tests tests --target src --base "origin/$GITHUB_BASE_REF"
 ```
 
-There is also a GitHub Action, `saliAlavi/custodes@v0.1.0`, which marks each finding on the line it
+There is also a GitHub Action, `saliAlavi/custodes@v0.1.1`, which marks each finding on the line it
 is about. The [manual](docs/MANUAL.md#3-check-every-pull-request) shows how to use it.
 
 ## Install
@@ -246,7 +246,7 @@ GitHub's "Cite this repository" button reads [`CITATION.cff`](CITATION.cff). In 
   author  = {Alavi, Ali},
   title   = {Custodes: the verifier for the verifier},
   year    = {2026},
-  version = {0.1.0},
+  version = {0.1.1},
   license = {Apache-2.0},
   url     = {https://github.com/saliAlavi/custodes}
 }

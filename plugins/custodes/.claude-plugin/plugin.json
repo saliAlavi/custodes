@@ -1,6 +1,6 @@
 {
   "name": "custodes",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Check that tests and specifications can catch bugs: finds tests that cannot fail (no assertion, always-true assertions, swallowed errors, tests of their own mocks) and the bugs a test suite lets through, and vacuous, tautological and weak @requires/@ensures contracts, all with Z3 and mutation testing, offline.",
   "author": {
     "name": "Ali Alavi",

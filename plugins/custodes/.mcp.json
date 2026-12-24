@@ -2,7 +2,7 @@
   "mcpServers": {
     "custodes": {
       "command": "uvx",
-      "args": ["--from", "custodes==0.1.0", "custodes", "mcp"]
+      "args": ["--from", "custodes==0.1.1", "custodes", "mcp"]
     }
   }
 }

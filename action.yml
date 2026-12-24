@@ -91,7 +91,7 @@ inputs:
     default: "3.12"
   version:
     description: >-
-      The Custodes version to install from PyPI, for example `0.1.0`. Empty (the default)
+      The Custodes version to install from PyPI, for example `0.1.1`. Empty (the default)
       installs Custodes from this action's own source, so it matches the ref you pinned.
     required: false
     default: ""
