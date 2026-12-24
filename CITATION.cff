@@ -19,7 +19,7 @@ authors:
   - family-names: Alavi
     given-names: Ali
     email: sa.alavi.b@gmail.com
-version: 0.1.1
+version: 0.2.0
 date-released: "2026-12-23"
 license: Apache-2.0
 repository-code: "https://github.com/saliAlavi/custodes"

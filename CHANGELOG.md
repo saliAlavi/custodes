@@ -4,11 +4,12 @@ All notable changes to Custodes are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.1.1] - 2026-12-23
+## [0.2.0] - 2026-12-23
 
-The first version: `pip install custodes`. There is no 0.1.0 on PyPI: PyPI does not accept that
-file name again, because a file with the same name was uploaded and deleted there before. The
-tag `v0.1.0` marks the attempt. Custodes was developed under the working name SpecAudit
+The first version: `pip install custodes`. It starts at 0.2.0
+because an unrelated project used the name `custodes` on PyPI in 2023, up to version 0.1.1, and
+PyPI never accepts a deleted file's name again. The tags `v0.1.0` and `v0.1.1` mark release
+attempts that PyPI refused. Custodes was developed under the working name SpecAudit
 and renamed before its first release (ADR 0018). The distribution, the import package and the
 command are all `custodes`. The environment variables are `CUSTODES_RUNTIME_CHECK` and the
 like, and the base exception is `custodes.errors.CustodesError`.
@@ -186,7 +187,7 @@ like, and the base exception is `custodes.errors.CustodesError`.
   directory, and stable partial fingerprints. It is validated against the official schema in the
   tests. A `file://` URI is built from the path's text, so a path gives the same URI on every
   host and Python version (ADR 0028).
-- **GitHub Action** (`action.yml`, `uses: saliAlavi/custodes@v0.1.1`). It installs Custodes,
+- **GitHub Action** (`action.yml`, `uses: saliAlavi/custodes@v0.2.0`). It installs Custodes,
   audits the given paths, uploads the SARIF report to code scanning, and fails the step when the
   gate fails. Its inputs are `paths`, `args`, `sarif-file`, `upload-sarif`, `category`,
   `python-version` and `version`; its outputs are `exit-code` and `sarif-file`. It leaves the
@@ -197,7 +198,7 @@ like, and the base exception is `custodes.errors.CustodesError`.
   `WEAK_SPEC`) and `examples/withdraw.smt2` (the same contract in SMT-LIB2).
 - **Claude Code plugin** (`plugins/custodes`, marketplace `.claude-plugin/marketplace.json`):
   `/plugin marketplace add saliAlavi/custodes`, then `/plugin install custodes@custodes`. It
-  starts the MCP server with `uvx --from custodes==0.1.1 custodes mcp` and adds two skills:
+  starts the MCP server with `uvx --from custodes==0.2.0 custodes mcp` and adds two skills:
   `audit-tests` and `audit-specs`. `audit-tests` tells Claude to audit the tests it writes or
   changes, and to kill surviving mutants with tests that tell them apart. It forbids trivial
   assertions and deleting, skipping or loosening tests (ADR 0027).

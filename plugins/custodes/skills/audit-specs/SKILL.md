@@ -38,7 +38,7 @@ runs `uvx --from custodes==<version> custodes mcp`. If the tools are missing, ru
 which takes files:
 
 ```bash
-custodes audit path/to/module.py --format json    # or: uvx --from custodes==0.1.1 custodes audit ...
+custodes audit path/to/module.py --format json    # or: uvx --from custodes==0.2.0 custodes audit ...
 custodes diff old_spec.py new_spec.py             # exit 0 only when proved equivalent
 custodes audit specs/ --min-mks 1.0               # directories are searched recursively
 custodes audit spec.smt2 --timeout-ms 20000       # SMT-LIB2 files, and a longer Z3 time limit

@@ -13,7 +13,7 @@
 # (`uv sync --no-dev`).  In your own repository it is simpler to use the reusable action
 # in this repository's action.yml, which installs Custodes and runs the same three steps:
 #
-#     - uses: saliAlavi/custodes@v0.1.1
+#     - uses: saliAlavi/custodes@v0.2.0
 #       with:
 #         paths: src/specs
 #
